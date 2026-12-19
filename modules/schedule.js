@@ -4,6 +4,11 @@ import {
   parseShiftHours,
   confirmAppDialog,
   normalizeScheduleCellValue,
+  isPtoCell,
+  collectSchedulePtoDays,
+  getPtoPeriod,
+  getPtoSummary,
+  toDateKey,
 } from './utils.js';
 
 function updateCellStyles(input) {
@@ -22,6 +27,10 @@ function updateCellStyles(input) {
     input.style.background = 'rgba(243, 156, 18, 0.15)';
     input.style.color = '#f39c12';
     input.style.borderColor = '#f39c12';
+  } else if (val === 'PTO') {
+    input.style.background = 'rgba(41, 128, 185, 0.15)';
+    input.style.color = '#2980b9';
+    input.style.borderColor = '#2980b9';
   } else {
     input.style.background = 'rgba(46, 204, 113, 0.15)';
     input.style.color = 'var(--success)';
@@ -87,6 +96,107 @@ function renderEditorRows(tbody, rows) {
     tbody.appendChild(tr);
     bindEditorRowEvents(tr);
   });
+}
+
+// --- PTO on the schedule ---
+// Look up user ids by (lower-cased) schedule name.
+async function fetchNameToUser() {
+  const { data, error } = await window.supabaseClient.from('users').select('id, name');
+  if (error) throw error;
+  const nameToId = {};
+  (data || []).forEach((u) => {
+    if (u.name) nameToId[u.name.trim().toLowerCase()] = u.id;
+  });
+  return nameToId;
+}
+
+/**
+ * Before saving: list employees this schedule would push past the PTO they
+ * have in a PTO year (earned from their start date, plus manager adjustments).
+ * Counts PTO already recorded for other dates plus the PTO cells here.
+ */
+async function findPtoOverages(scheduleData) {
+  const nameToId = await fetchNameToUser();
+  const { coveredDates, days } = collectSchedulePtoDays(scheduleData, nameToId);
+  if (!days.length) return [];
+  const userIds = [...new Set(days.map((d) => d.user_id))];
+  const since = new Date(Date.now() - 400 * 86400000);
+  const [usersRes, recordedRes, adjRes] = await Promise.all([
+    window.supabaseClient.from('users').select('id, name, hire_date').in('id', userIds),
+    window.supabaseClient
+      .from('pto_days')
+      .select('user_id, pto_date')
+      .in('user_id', userIds)
+      .gte('pto_date', toDateKey(since)),
+    window.supabaseClient
+      .from('pto_adjustments')
+      .select('user_id, days, created_at')
+      .in('user_id', userIds)
+      .gte('created_at', since.toISOString()),
+  ]);
+  if (usersRes.error || recordedRes.error || adjRes.error) return []; // PTO not set up yet
+  const covered = new Set(coveredDates);
+  const overages = [];
+  (usersRes.data || []).forEach((u) => {
+    const mine = days.filter((d) => d.user_id === u.id).map((d) => d.pto_date);
+    const ptoDates = [
+      ...(recordedRes.data || [])
+        .filter((r) => r.user_id === u.id && !covered.has(r.pto_date))
+        .map((r) => r.pto_date),
+      ...mine,
+    ];
+    const adjustments = (adjRes.data || []).filter((a) => a.user_id === u.id);
+    // Check each PTO year this schedule touches, as of its last PTO day in it
+    // (so PTO earned by then — e.g. at 90 days — counts).
+    const checked = new Set();
+    [...mine]
+      .sort()
+      .reverse()
+      .forEach((d) => {
+        const asOf = new Date(`${d}T12:00:00`);
+        const periodKey = toDateKey(getPtoPeriod(u.hire_date, asOf).start);
+        if (checked.has(periodKey)) return;
+        checked.add(periodKey);
+        const summary = getPtoSummary({ hireDate: u.hire_date, ptoDates, adjustments, asOf });
+        if (summary.left < 0) {
+          overages.push(
+            `${u.name} (${summary.used} used, ${summary.earned + summary.adjusted} available)`,
+          );
+        }
+      });
+  });
+  return overages;
+}
+
+/**
+ * After saving: make pto_days match this schedule for the dates it covers.
+ * Returns how many PTO cells couldn't be placed on a date (no dated headers).
+ */
+async function syncSchedulePtoDays(scheduleId, scheduleData) {
+  const nameToId = await fetchNameToUser();
+  const { coveredDates, userIds, days } = collectSchedulePtoDays(scheduleData, nameToId);
+  const ptoCells = (scheduleData.rows || []).reduce(
+    (n, r) => n + (r.shifts || []).filter(isPtoCell).length,
+    0,
+  );
+  if (coveredDates.length && userIds.length) {
+    const { error } = await window.supabaseClient
+      .from('pto_days')
+      .delete()
+      .in('user_id', userIds)
+      .in('pto_date', coveredDates)
+      // PTO from approved requests isn't the schedule's to remove.
+      .is('time_off_request_id', null);
+    if (error) throw error;
+  }
+  if (days.length) {
+    const { error } = await window.supabaseClient.from('pto_days').upsert(
+      days.map((d) => ({ ...d, schedule_id: scheduleId })),
+      { onConflict: 'user_id,pto_date' },
+    );
+    if (error) throw error;
+  }
+  return ptoCells - days.length;
 }
 
 // Build editor rows for every approved employee, filling shifts from
@@ -281,7 +391,8 @@ export async function loadSchedules() {
                 .map((s) => {
                   rowTotal += parseShiftHours(s);
                   const isOff = !s || s === '-' || s.trim().toUpperCase() === 'OFF';
-                  return `<td class="sched-shift-cell${isOff ? ' sched-off' : ''}">${s || '-'}</td>`;
+                  const ptoClass = isPtoCell(s) ? ' sched-pto' : '';
+                  return `<td class="sched-shift-cell${isOff ? ' sched-off' : ''}${ptoClass}">${s || '-'}</td>`;
                 })
                 .join('');
               const swapBtn =
@@ -362,7 +473,8 @@ export async function loadSchedules() {
               // Filter active rows that have a valid shift (not OFF) on this day
               const dayEmployees = activeRows.filter((r) => {
                 const s = r.shifts[dayIdx];
-                return s && s !== '-' && s.trim().toUpperCase() !== 'OFF';
+                // PTO days are off, so they aren't on the day's roster.
+                return s && s !== '-' && s.trim().toUpperCase() !== 'OFF' && !isPtoCell(s);
               });
 
               // Sort chronologically by start time
@@ -780,6 +892,26 @@ export function init() {
         console.error('Conflict detection error', e);
       }
 
+      // PTO allowance check — warn before anyone goes over their yearly days.
+      try {
+        const overages = await findPtoOverages(scheduleData);
+        if (overages.length > 0) {
+          const ok = await confirmAppDialog({
+            title: 'Not Enough PTO',
+            message: `This schedule uses more PTO than these employees have left: ${overages.join(', ')}. Save anyway?`,
+            confirmLabel: 'Save Anyway',
+            tone: 'primary',
+          });
+          if (!ok) {
+            btnSubmitSchedule.disabled = false;
+            btnSubmitSchedule.style.opacity = '1';
+            return;
+          }
+        }
+      } catch (e) {
+        console.error('PTO check error', e);
+      }
+
       try {
         const newContent = JSON.stringify(scheduleData);
 
@@ -802,6 +934,7 @@ export function init() {
         const publishAtIso = isDraft && publishAtRaw ? new Date(publishAtRaw).toISOString() : null;
 
         let error;
+        let savedScheduleId = state.editingScheduleId;
         if (state.editingScheduleId) {
           // Editing a draft can change its auto-publish time; editing a live
           // schedule leaves publish workflow fields untouched.
@@ -813,11 +946,28 @@ export function init() {
             .update(updatePayload)
             .eq('id', state.editingScheduleId));
         } else {
-          ({ error } = await window.supabaseClient
+          let inserted;
+          ({ data: inserted, error } = await window.supabaseClient
             .from('schedules')
-            .insert([{ content: newContent, status: 'pending', publish_at: publishAtIso }]));
+            .insert([{ content: newContent, status: 'pending', publish_at: publishAtIso }])
+            .select('id'));
+          savedScheduleId = inserted && inserted[0] ? inserted[0].id : null;
         }
         if (error) throw error;
+
+        // Record PTO cells as used PTO days. Isolated so a PTO problem never
+        // blocks the schedule itself from saving.
+        let ptoWarning = '';
+        try {
+          const unplaced = await syncSchedulePtoDays(savedScheduleId, scheduleData);
+          if (unplaced > 0)
+            ptoWarning =
+              'Schedule saved, but PTO was not counted: add dates to the day headers (e.g. "Wed 1/6").';
+        } catch (ptoErr) {
+          console.error('PTO sync failed', ptoErr);
+          if (scheduleData.rows.some((r) => r.shifts.some(isPtoCell)))
+            ptoWarning = 'Schedule saved, but PTO days could not be recorded — try saving again.';
+        }
 
         // Only a live schedule notifies employees, and only when it actually
         // changed. Draft saves stay silent — notifications fire when the draft
@@ -849,17 +999,19 @@ export function init() {
               minute: '2-digit',
             })}.`
           : '';
-        showToast(
-          isNew
-            ? `Draft saved. Review it, then Publish to go live.${scheduledNote}`
-            : isDraft
-              ? contentChanged
-                ? `Draft updated. Publish when ready.${scheduledNote}`
-                : 'No changes to save.'
-              : contentChanged
-                ? 'Schedule updated!'
-                : 'No changes to save.',
-        );
+        if (ptoWarning) showToast(ptoWarning, 'warning');
+        else
+          showToast(
+            isNew
+              ? `Draft saved. Review it, then Publish to go live.${scheduledNote}`
+              : isDraft
+                ? contentChanged
+                  ? `Draft updated. Publish when ready.${scheduledNote}`
+                  : 'No changes to save.'
+                : contentChanged
+                  ? 'Schedule updated!'
+                  : 'No changes to save.',
+          );
         state.editingScheduleId = null;
         state.editingScheduleStatus = null;
         state.editingScheduleOriginalContent = null;
@@ -977,6 +1129,15 @@ export function init() {
         });
         if (!ok) return;
         try {
+          // PTO this schedule assigned for days still to come no longer applies;
+          // PTO already taken stays on the employee's record.
+          const { error: ptoErr } = await window.supabaseClient
+            .from('pto_days')
+            .delete()
+            .eq('schedule_id', e.target.dataset.id)
+            .is('time_off_request_id', null)
+            .gte('pto_date', toDateKey(new Date()));
+          if (ptoErr) console.warn('Could not clear upcoming PTO for schedule', ptoErr);
           const { error } = await window.supabaseClient
             .from('schedules')
             .delete()
@@ -1150,7 +1311,12 @@ export function init() {
           .eq('is_approved', true)
           .order('name', { ascending: true });
         if (!isCurrentEditorLoad(ticket)) return;
-        renderEditorRows(tbody, rowsForUsers(currentUsers, parsed.rows));
+        // A PTO day is a one-off: don't copy it into the new week.
+        const rows = (parsed.rows || []).map((r) => ({
+          ...r,
+          shifts: (r.shifts || []).map((sh) => (isPtoCell(sh) ? '-' : sh)),
+        }));
+        renderEditorRows(tbody, rowsForUsers(currentUsers, rows));
         showToast('Auto-filled from previous week!');
       } catch (e) {
         showToast('Failed to auto-fill schedule.', 'error');

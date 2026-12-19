@@ -564,6 +564,13 @@
               </h1>
               <p style="color: var(--text-muted);">Biweekly Friday</p>
             </div>
+            <div id="emp-pto-card" class="hidden"
+              style="background: var(--surface); padding: 30px; border-radius: 12px; border: 1px solid var(--border); width: 250px; text-align: center;">
+              <h3 style="color: var(--text-muted); margin-bottom: 10px;">PTO Left</h3>
+              <h1 id="emp-pto-left" style="color: #2980b9; font-size: 3.5rem;">0</h1>
+              <p style="color: var(--text-muted);">Days</p>
+              <p id="emp-pto-next" style="color: var(--text-muted); font-size: 0.8rem; margin-top: 6px;"></p>
+            </div>
           </div>
 
           <div id="new-schedule-alert" class="hidden"
@@ -598,7 +605,7 @@
             <div
               style="background: var(--card); border: 1px solid var(--border); border-radius: 15px; padding: 25px; max-width: 600px; margin: 0 auto;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                <h3 style="color: var(--primary); margin: 0;">Time Off Requests</h3>
+                <h3 style="color: var(--primary); margin: 0;">PTO &amp; Time Off Requests</h3>
                 <button id="btn-show-request-timeoff" class="btn-primary"
                   style="padding: 5px 15px; font-size: 0.9rem; border-radius: 8px;">
                   + Request
@@ -608,6 +615,7 @@
                 <thead>
                   <tr>
                     <th>Dates</th>
+                    <th>Type</th>
                     <th>Reason</th>
                     <th>Status</th>
                   </tr>
@@ -622,7 +630,16 @@
           <!-- Request Time Off Modal -->
           <div id="modal-request-timeoff" class="modal hidden">
             <div class="modal-content" style="width: 400px; text-align: left;">
-              <h3 style="margin-bottom: 15px;">Request Time Off</h3>
+              <h3 style="margin-bottom: 15px;">Request PTO or Time Off</h3>
+              <div style="margin-bottom: 15px;">
+                <label
+                  style="color: var(--text-muted); font-size: 0.9rem; display: block; margin-bottom: 5px;">Type</label>
+                <select id="timeoff-type" class="input-field" style="margin-bottom: 0;">
+                  <option value="PTO">PTO (paid — uses PTO days)</option>
+                  <option value="Time Off">Time Off (unpaid)</option>
+                </select>
+                <p id="timeoff-pto-info" style="color: var(--text-muted); font-size: 0.8rem; margin: 5px 0 0 0;"></p>
+              </div>
               <div style="margin-bottom: 15px;">
                 <label style="color: var(--text-muted); font-size: 0.9rem; display: block; margin-bottom: 5px;">Start
                   Date</label>
@@ -1186,6 +1203,43 @@
                   <button id="btn-save-employee-details" class="btn-primary"
                     style="padding: 10px 20px; border-radius: 8px; border: none; cursor: pointer;">Save Changes</button>
                 </div>
+                <div id="edit-employee-pto-counter"
+                  style="margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);">
+                  <div style="display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap;">
+                    <div style="text-align: center; min-width: 110px;">
+                      <div
+                        style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">
+                        PTO Days Left</div>
+                      <div id="edit-employee-pto-left"
+                        style="font-size: 2rem; font-weight: 800; color: var(--primary); line-height: 1.2;">—</div>
+                    </div>
+                    <div id="edit-employee-pto-used"
+                      style="flex: 1; min-width: 200px; font-size: 0.82rem; color: var(--text); line-height: 1.5;">
+                    </div>
+                    <div style="flex: 0 0 160px;">
+                      <label style="font-size: 0.8rem; color: var(--text-muted);">Start Date</label>
+                      <input type="date" id="edit-employee-hire-date" class="input-field"
+                        style="padding: 8px; font-size: 0.9rem; margin-bottom: 0;" />
+                      <div style="font-size: 0.7rem; color: var(--text-muted); margin-top: 3px;">Saved with Save Changes
+                      </div>
+                    </div>
+                  </div>
+                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px;">
+                    <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">Adjust PTO:</span>
+                    <input type="number" id="edit-employee-pto-adjust-days" min="1" step="1" value="1"
+                      class="input-field" style="width: 70px; padding: 6px; margin: 0;" title="Days" />
+                    <input type="text" id="edit-employee-pto-adjust-reason" class="input-field"
+                      style="flex: 1; min-width: 160px; padding: 6px; margin: 0;" placeholder="Reason (optional)" />
+                    <button id="btn-pto-add" class="btn-primary" type="button"
+                      style="padding: 6px 12px; border-radius: 6px; border: none; cursor: pointer;">+ Add Days</button>
+                    <button id="btn-pto-remove" class="btn-ghost" type="button"
+                      style="padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); cursor: pointer;">−
+                      Remove Days</button>
+                  </div>
+                  <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 8px;">PTO: 5 days after 90 days, 5
+                    more after 6 months, then 10 every hire anniversary (unused days don't carry over). Use a day by
+                    typing <b>PTO</b> on the schedule or approving a PTO request.</div>
+                </div>
                 <div id="edit-employee-password-wrap" class="hidden" style="margin-top: 12px;">
                   <label
                     style="display: block; font-size: 0.8rem; color: var(--text-muted); margin-bottom: 5px;">Manager
@@ -1250,6 +1304,7 @@
                     <tr>
                       <th>Name</th>
                       <th>Role</th>
+                      <th>PTO Days Left</th>
                       <th></th>
                     </tr>
                   </thead>
@@ -1338,6 +1393,7 @@
                       <tr>
                         <th>Employee</th>
                         <th>Dates</th>
+                        <th>Type</th>
                         <th>Reason</th>
                         <th>Action</th>
                       </tr>
@@ -1564,6 +1620,8 @@
                       <th id="biweekly-header-w1">Last Week (Hrs)</th>
                       <th id="biweekly-header-w2">This Week (Hrs)</th>
                       <th>Biweekly Total (Hrs)</th>
+                      <th>PTO</th>
+                      <th>PTO Days Left</th>
                       <th>Commission ($)</th>
                       <th>Est. Pay ($)</th>
                       <th>Actions</th>
@@ -1598,6 +1656,7 @@
                       <th>Last Week</th>
                       <th>This Week</th>
                       <th>Monthly Total (Hrs)</th>
+                      <th>PTO</th>
                       <th>Commission ($)</th>
                       <th>Est. Pay ($)</th>
                       <th>Actions</th>
@@ -1647,6 +1706,10 @@
               <span style="font-size: 0.8rem; color: var(--text-muted);">Leave blank to publish manually. The draft
                 goes live automatically at this time.</span>
             </div>
+            <p style="font-size: 0.8rem; color: var(--text-muted); margin: 0 0 10px 0;">Type <b
+                style="color: #2980b9;">PTO</b> in an employee's day to give them a paid day off — it uses one of their
+              PTO days when the schedule is saved. Keep the dates in the day headers (e.g. Wed 1/6) so PTO lands on the
+              right day.</p>
             <table class="data-table" id="schedule-editor-table" style="min-width: 800px;">
               <thead>
                 <tr>
