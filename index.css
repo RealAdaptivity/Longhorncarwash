@@ -2674,3 +2674,30 @@ body:not(.logged-out) .pin-display-wrapper {
     justify-content: center;
   }
 }
+
+/* Edit Employee: PTO days taken, each removable */
+.pto-date-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 10px;
+  border-radius: 999px;
+  background: rgba(41, 128, 185, 0.12);
+  color: #2980b9;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.pto-date-remove {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.8rem;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+}
+.pto-date-remove:hover {
+  background: rgba(192, 57, 43, 0.15);
+  color: var(--danger);
+}

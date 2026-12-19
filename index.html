@@ -638,6 +638,15 @@
                   <option value="PTO">PTO (paid — uses PTO days)</option>
                   <option value="Time Off">Time Off (unpaid)</option>
                 </select>
+                <div id="timeoff-pto-reason-wrap" style="margin-top: 10px;">
+                  <label style="color: var(--text-muted); font-size: 0.9rem; display: block; margin-bottom: 5px;">PTO
+                    For</label>
+                  <select id="timeoff-pto-reason" class="input-field" style="margin-bottom: 0;">
+                    <option value="Planned">Planned day off (ask 2+ weeks ahead)</option>
+                    <option value="Sick Day">Sick day</option>
+                    <option value="Rain Day">Rain day</option>
+                  </select>
+                </div>
                 <p id="timeoff-pto-info" style="color: var(--text-muted); font-size: 0.8rem; margin: 5px 0 0 0;"></p>
               </div>
               <div style="margin-bottom: 15px;">
@@ -1236,9 +1245,20 @@
                       style="padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); cursor: pointer;">−
                       Remove Days</button>
                   </div>
+                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px;">
+                    <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">PTO Days Taken:</span>
+                    <input type="date" id="edit-employee-pto-date" class="input-field"
+                      style="width: 160px; padding: 6px; margin: 0;" title="Day off to mark as PTO" />
+                    <button id="btn-pto-add-date" class="btn-primary" type="button"
+                      style="padding: 6px 12px; border-radius: 6px; border: none; cursor: pointer;">+ Add PTO Day</button>
+                  </div>
+                  <div id="edit-employee-pto-dates" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
+                  </div>
                   <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 8px;">PTO: 5 days after 90 days, 5
-                    more after 6 months, then 10 every hire anniversary (unused days don't carry over). Use a day by
-                    typing <b>PTO</b> on the schedule or approving a PTO request.</div>
+                    more after 6 months, then 10 every hire anniversary (unused days don't carry over). Planned PTO must be
+                    asked for at least 2 weeks ahead; sick days and rain days don't need notice. Use a day by typing
+                    <b>PTO</b> on the schedule, approving a PTO request, or adding it above. Tap ✕ on a day to give it
+                    back.</div>
                 </div>
                 <div id="edit-employee-password-wrap" class="hidden" style="margin-top: 12px;">
                   <label
@@ -1708,7 +1728,7 @@
             </div>
             <p style="font-size: 0.8rem; color: var(--text-muted); margin: 0 0 10px 0;">Type <b
                 style="color: #2980b9;">PTO</b> in an employee's day to give them a paid day off — it uses one of their
-              PTO days when the schedule is saved. Keep the dates in the day headers (e.g. Wed 1/6) so PTO lands on the
+              PTO days when the schedule is saved. Planned PTO needs 2 weeks' notice; sick and rain days don't. Keep the dates in the day headers (e.g. Wed 1/6) so PTO lands on the
               right day.</p>
             <table class="data-table" id="schedule-editor-table" style="min-width: 800px;">
               <thead>

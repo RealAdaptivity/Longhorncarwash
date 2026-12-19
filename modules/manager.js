@@ -14,6 +14,8 @@ import {
   confirmAppDialog,
   fetchAllRows,
   getPtoSummary,
+  ptoNoticeDays,
+  ptoNoticeOk,
   listDatesInclusive,
   ptoUsedLabel,
   parseLocalDate,
@@ -692,6 +694,7 @@ export async function loadTimesheets() {
         lastWeek: parseFloat(totalLastWeekHrs) || 0,
         autoSweepCount: emp.autoSweepWeek || 0,
         ptoDays: ptoWeekDays,
+        ptoByDay: emp.ptoWeekDays.slice(),
       });
 
       if (biweeklyHistoryBody) {
@@ -895,11 +898,20 @@ export async function loadTimesheets() {
           const isPto = req.request_type === 'PTO';
           const days = listDatesInclusive(req.start_date, req.end_date).length;
           const left = emp && emp.pto ? emp.pto.left : null;
+          // Planned PTO needs 2 weeks' notice; sick and rain days don't.
+          const ptoReason = req.pto_reason || 'Planned';
+          const requestedOn = req.created_at ? new Date(req.created_at) : new Date();
+          const noticeDays = ptoNoticeDays(req.start_date, requestedOn);
+          const lateNotice = isPto && !ptoNoticeOk(ptoReason, req.start_date, requestedOn);
           const ptoCell = isPto
-            ? `<b class="pto-used">PTO</b> · ${days} day${days === 1 ? '' : 's'}${
+            ? `<b class="pto-used">PTO</b>${ptoReason !== 'Planned' ? ` · ${ptoReason}` : ''} · ${days} day${days === 1 ? '' : 's'}${
                 left === null
                   ? ''
                   : `<div style="font-size:0.75rem;color:${days > left ? 'var(--danger)' : 'var(--text-muted)'};">${left} left</div>`
+              }${
+                lateNotice
+                  ? `<div style="font-size:0.75rem;color:var(--danger);">Only ${Math.max(0, noticeDays)} day${noticeDays === 1 ? '' : 's'} notice (needs 14)</div>`
+                  : ''
               }`
             : 'Time Off';
           const safeReason = String(req.reason || 'No reason provided')
@@ -917,6 +929,7 @@ export async function loadTimesheets() {
             <td>
               <button class="btn btn-success btn-sm btn-approve-timeoff" data-id="${req.id}"
                 data-pto-days="${isPto ? days : 0}" data-pto-left="${emp && emp.pto ? emp.pto.left : ''}"
+                data-late-notice="${lateNotice ? Math.max(0, noticeDays) : ''}"
                 data-name="${empName.replace(/"/g, '&quot;')}">Approve</button>
               <button class="btn btn-danger btn-sm btn-deny-timeoff" data-id="${req.id}">Deny</button>
             </td>
@@ -1146,7 +1159,12 @@ function exportWeeklyCsv() {
     const cells = [
       formatNameLastFirst(r.name),
       r.status,
-      ...r.days.map((h) => (h > 0 ? h.toFixed(2) : '0')),
+      // A PTO day reads "PTO USED" in its own day column (plus any hours worked).
+      ...r.days.map((h, i) => {
+        const hrs = h > 0 ? h.toFixed(2) : '0';
+        if (!(r.ptoByDay && r.ptoByDay[i] > 0)) return hrs;
+        return h > 0 ? `${hrs} + PTO USED` : 'PTO USED';
+      }),
       r.total.toFixed(2),
       ptoUsedLabel(r.ptoDays),
       r.rateText,
@@ -1567,6 +1585,16 @@ export function init() {
       if (btn.classList.contains('btn-approve-timeoff')) {
         const ptoDays = Number(btn.dataset.ptoDays) || 0;
         const ptoLeft = btn.dataset.ptoLeft === '' ? null : Number(btn.dataset.ptoLeft);
+        if (ptoDays > 0 && btn.dataset.lateNotice !== '') {
+          const n = Number(btn.dataset.lateNotice);
+          const ok = await confirmAppDialog({
+            title: 'Less Than 2 Weeks Notice',
+            message: `${btn.dataset.name} asked for planned PTO only ${n} day${n === 1 ? '' : 's'} ahead. PTO needs 2 weeks' notice unless it's a sick day or rain day. Approve it as PTO anyway?`,
+            confirmLabel: 'Approve',
+            tone: 'primary',
+          });
+          if (!ok) return;
+        }
         if (ptoDays > 0 && ptoLeft !== null && ptoDays > ptoLeft) {
           const ok = await confirmAppDialog({
             title: 'Not Enough PTO',
@@ -2367,6 +2395,7 @@ function renderPtoCounter(summary, ptoDatesThisYear = [], adjustmentsThisYear = 
   if (!summary) {
     leftEl.textContent = '—';
     detailEl.textContent = 'PTO tracking is not set up on this database yet.';
+    renderPtoDateChips([]);
     if (wrap) wrap.dataset.ready = 'false';
     return;
   }
@@ -2392,13 +2421,7 @@ function renderPtoCounter(summary, ptoDatesThisYear = [], adjustmentsThisYear = 
         : `+${summary.nextGrant.days} days on ${fmtMd(summary.nextGrant.date)}`,
     );
   }
-  if (ptoDatesThisYear.length) {
-    const fmt = (d) => {
-      const dt = parseLocalDate(d);
-      return dt ? `${dt.getMonth() + 1}/${dt.getDate()}` : d;
-    };
-    lines.push(`Used: ${ptoDatesThisYear.map(fmt).join(', ')}`);
-  }
+  renderPtoDateChips(ptoDatesThisYear);
   if (adjustmentsThisYear.length) {
     lines.push(
       'Adjustments: ' +
@@ -2418,6 +2441,41 @@ function renderPtoCounter(summary, ptoDatesThisYear = [], adjustmentsThisYear = 
     .join('');
 }
 
+// One chip per PTO day in this PTO year, each with ✕ to give the day back.
+// Accepts rows ({ id, pto_date, schedule_id, time_off_request_id }) or plain
+// date strings (shown without a ✕ until fresh rows load).
+function renderPtoDateChips(rows) {
+  const box = document.getElementById('edit-employee-pto-dates');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!rows.length) {
+    box.innerHTML = '<span style="font-size:0.8rem;color:var(--text-muted);">No PTO days taken this PTO year.</span>';
+    return;
+  }
+  rows.forEach((row) => {
+    const r = typeof row === 'string' ? { pto_date: row } : row;
+    const dt = parseLocalDate(r.pto_date);
+    const chip = document.createElement('span');
+    chip.className = 'pto-date-chip';
+    chip.textContent = dt
+      ? dt.toLocaleDateString('en-US', { weekday: 'short', month: 'numeric', day: 'numeric' })
+      : r.pto_date;
+    chip.title = r.time_off_request_id ? 'From an approved PTO request' : r.schedule_id ? 'From the schedule' : 'Added by a manager';
+    if (r.id) {
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'pto-date-remove';
+      x.textContent = '✕';
+      x.title = 'Remove this PTO day (gives the day back)';
+      x.dataset.id = r.id;
+      x.dataset.date = r.pto_date;
+      x.dataset.source = r.time_off_request_id ? 'request' : r.schedule_id ? 'schedule' : 'manager';
+      chip.appendChild(x);
+    }
+    box.appendChild(chip);
+  });
+}
+
 // Fresh PTO standing for one employee (start date, PTO days, adjustments).
 async function loadPtoForCounter(userId) {
   const since = toDateKey(new Date(Date.now() - 370 * 86400000));
@@ -2425,7 +2483,7 @@ async function loadPtoForCounter(userId) {
     window.supabaseClient.from('users').select('hire_date').eq('id', userId).single(),
     window.supabaseClient
       .from('pto_days')
-      .select('pto_date')
+      .select('id, pto_date, schedule_id, time_off_request_id')
       .eq('user_id', userId)
       .gte('pto_date', since)
       .order('pto_date', { ascending: true }),
@@ -2443,7 +2501,8 @@ async function loadPtoForCounter(userId) {
     return;
   }
   const hireDate = hireRes.data ? hireRes.data.hire_date : null;
-  const ptoDates = (daysRes.data || []).map((r) => r.pto_date);
+  const ptoRows = daysRes.data || [];
+  const ptoDates = ptoRows.map((r) => r.pto_date);
   const adjustments = adjRes.data || [];
   const summary = getPtoSummary({ hireDate, ptoDates, adjustments });
   const emp = state.employeeMap[userId];
@@ -2451,7 +2510,7 @@ async function loadPtoForCounter(userId) {
   const inYear = (t) => t >= summary.start.getTime() && t < summary.end.getTime();
   renderPtoCounter(
     summary,
-    ptoDates.filter((d) => inYear(parseLocalDate(d).getTime())),
+    ptoRows.filter((r) => inYear(parseLocalDate(r.pto_date).getTime())),
     adjustments.filter((a) => inYear(new Date(a.created_at).getTime())),
   );
 }
@@ -2482,6 +2541,69 @@ async function adjustPto(direction) {
   loadTimesheets();
 }
 document.getElementById('btn-pto-add')?.addEventListener('click', () => adjustPto(1));
+
+// Mark one specific day as PTO for the employee being edited.
+async function addPtoDate() {
+  const userId = state.selectedEmployeeForLogs;
+  const dateEl = document.getElementById('edit-employee-pto-date');
+  const date = dateEl?.value;
+  if (!userId) return;
+  if (!date || !parseLocalDate(date)) {
+    showToast('Pick the day to mark as PTO', 'error');
+    return;
+  }
+  const emp = state.employeeMap[userId];
+  if (emp && emp.pto && emp.pto.left <= 0) {
+    const ok = await confirmAppDialog({
+      title: 'No PTO Left',
+      message: `${emp.name || 'This employee'} has ${emp.pto.left} PTO days left. Add this PTO day anyway?`,
+      confirmLabel: 'Add Anyway',
+      tone: 'primary',
+    });
+    if (!ok) return;
+  }
+  const { error } = await window.supabaseClient.from('pto_days').insert([{ user_id: userId, pto_date: date }]);
+  if (error) {
+    showToast(
+      error.code === '23505' ? 'That day is already marked as PTO.' : 'Could not add the PTO day.',
+      'error',
+    );
+    return;
+  }
+  showToast(`PTO day added for ${parseLocalDate(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`);
+  if (dateEl) dateEl.value = '';
+  await loadPtoForCounter(userId);
+  loadTimesheets();
+}
+document.getElementById('btn-pto-add-date')?.addEventListener('click', addPtoDate);
+
+// ✕ on a PTO day: delete it so the day goes back to the employee.
+document.getElementById('edit-employee-pto-dates')?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('.pto-date-remove');
+  if (!btn) return;
+  const userId = state.selectedEmployeeForLogs;
+  const dt = parseLocalDate(btn.dataset.date);
+  const label = dt ? dt.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : btn.dataset.date;
+  const note =
+    btn.dataset.source === 'schedule'
+      ? ' It is still typed as PTO on the schedule, so change that cell too or it comes back the next time the schedule is saved.'
+      : '';
+  const ok = await confirmAppDialog({
+    title: 'Remove PTO Day',
+    message: `Remove PTO on ${label}? The day goes back to their PTO balance.${note}`,
+    confirmLabel: 'Remove',
+    tone: 'danger',
+  });
+  if (!ok) return;
+  const { error } = await window.supabaseClient.from('pto_days').delete().eq('id', btn.dataset.id);
+  if (error) {
+    showToast('Could not remove the PTO day.', 'error');
+    return;
+  }
+  showToast(`PTO removed for ${label}`);
+  if (userId) await loadPtoForCounter(userId);
+  loadTimesheets();
+});
 document.getElementById('btn-pto-remove')?.addEventListener('click', () => adjustPto(-1));
 
 function openFullPhoto(src) {

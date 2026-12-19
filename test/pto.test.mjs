@@ -11,6 +11,9 @@ import {
   getPtoPeriod,
   getPtoSummary,
   ptoUsedLabel,
+  ptoEarliestPlannedStart,
+  ptoNoticeDays,
+  ptoNoticeOk,
   formatShiftTimes,
   normalizeScheduleCellValue,
   parseShiftHours,
@@ -220,4 +223,18 @@ test('ptoUsedLabel: the payroll export flag', () => {
   assert.equal(ptoUsedLabel(undefined), '');
   assert.equal(ptoUsedLabel(1), 'PTO USED');
   assert.equal(ptoUsedLabel(3), 'PTO USED x3');
+});
+
+test('ptoNoticeOk: planned PTO needs 2 weeks notice, sick and rain days do not', () => {
+  const asked = new Date(2026, 11, 19, 21, 30); // evening of Dec 19
+  assert.equal(ptoNoticeDays('2027-01-02', asked), 14);
+  assert.equal(ptoNoticeOk('Planned', '2027-01-02', asked), true); // exactly 14 days
+  assert.equal(ptoNoticeOk('Planned', '2027-01-01', asked), false); // 13 days
+  assert.equal(ptoNoticeOk(null, '2027-01-01', asked), false); // no reason = planned
+  assert.equal(ptoNoticeOk('Sick Day', '2026-12-19', asked), true);
+  assert.equal(ptoNoticeOk('Rain Day', '2026-12-20', asked), true);
+  assert.equal(ptoNoticeOk('Sick Day', '2026-12-18', asked), true); // after the fact
+  assert.equal(ptoNoticeOk('Planned', 'not a date', asked), false);
+  const earliest = ptoEarliestPlannedStart(asked);
+  assert.deepEqual([earliest.getFullYear(), earliest.getMonth(), earliest.getDate()], [2027, 0, 2]);
 });
