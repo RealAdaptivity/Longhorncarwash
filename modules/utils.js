@@ -512,6 +512,34 @@ export function getPtoSummary({ hireDate, ptoDates = [], adjustments = [], asOf 
   return { ...period, used, adjusted, left: period.earned + adjusted - used };
 }
 
+/** Planned PTO must be asked for this many days ahead; sick and rain days are exempt. */
+export const PTO_NOTICE_DAYS = 14;
+export const PTO_REASONS = ['Planned', 'Sick Day', 'Rain Day'];
+
+/** Earliest start date (local midnight) for planned PTO asked for on `requestedOn`. */
+export function ptoEarliestPlannedStart(requestedOn = new Date()) {
+  const d = new Date(requestedOn.getFullYear(), requestedOn.getMonth(), requestedOn.getDate());
+  d.setDate(d.getDate() + PTO_NOTICE_DAYS);
+  return d;
+}
+
+/** Whole calendar days between the day a request was made and its start date. */
+export function ptoNoticeDays(startDate, requestedOn = new Date()) {
+  const start = parseLocalDate(startDate);
+  if (!start) return 0;
+  const asked = new Date(requestedOn.getFullYear(), requestedOn.getMonth(), requestedOn.getDate());
+  return Math.round((start - asked) / 86400000);
+}
+
+/**
+ * Whether a PTO request counts as PTO: sick days and rain days always do;
+ * planned PTO (or no reason given) only with at least 2 weeks' notice.
+ */
+export function ptoNoticeOk(reason, startDate, requestedOn = new Date()) {
+  if (reason === 'Sick Day' || reason === 'Rain Day') return true;
+  return ptoNoticeDays(startDate, requestedOn) >= PTO_NOTICE_DAYS;
+}
+
 /** Every 'YYYY-MM-DD' from start to end inclusive ([] if out of order). */
 export function listDatesInclusive(startStr, endStr) {
   const start = parseLocalDate(startStr);

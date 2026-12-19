@@ -7,6 +7,8 @@ import {
   getPtoSummary,
   listDatesInclusive,
   toDateKey,
+  ptoEarliestPlannedStart,
+  ptoNoticeOk,
 } from './utils.js';
 
 // --- PTO standing on the employee dashboard ---
@@ -40,10 +42,14 @@ function updateTimeoffPtoInfo() {
   const type = document.getElementById('timeoff-type')?.value;
   if (!info) return;
   const pto = state.portalPto;
+  const reasonWrap = document.getElementById('timeoff-pto-reason-wrap');
+  if (reasonWrap) reasonWrap.classList.toggle('hidden', type !== 'PTO' || !pto);
   if (type !== 'PTO' || !pto) {
     info.textContent = type === 'PTO' ? '' : 'Unpaid — does not use PTO days.';
+    info.style.color = 'var(--text-muted)';
     return;
   }
+  const ptoReason = document.getElementById('timeoff-pto-reason')?.value || 'Planned';
   const start = document.getElementById('timeoff-start')?.value;
   const end = document.getElementById('timeoff-end')?.value;
   const days = start && end ? listDatesInclusive(start, end).length : 0;
@@ -51,9 +57,13 @@ function updateTimeoffPtoInfo() {
   let text = `${available} PTO day${available === 1 ? '' : 's'} available`;
   if (state.portalPtoPending) text += ` (${state.portalPtoPending} waiting on approval)`;
   if (days) text += ` · this request uses ${days}`;
+  const tooSoon = ptoReason === 'Planned' && start && !ptoNoticeOk(ptoReason, start);
+  if (ptoReason === 'Planned') text += ` · Planned PTO must start on or after ${fmtLongDate(ptoEarliestPlannedStart())}`;
   info.textContent = text;
-  info.style.color = days > available ? 'var(--danger)' : 'var(--text-muted)';
+  info.style.color = days > available || tooSoon ? 'var(--danger)' : 'var(--text-muted)';
 }
+
+const fmtLongDate = (d) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
 // Decode + compress a camera photo into a small square avatar without ever
 // holding the full-resolution bitmap in memory. Phone cameras produce
@@ -403,7 +413,8 @@ export async function loadEmployeePortal(userId, name) {
           const tdType = document.createElement('td');
           if (req.request_type === 'PTO') {
             const n = requestDays(req);
-            tdType.innerHTML = `<b class="pto-used">PTO</b> · ${n} day${n === 1 ? '' : 's'}`;
+            const why = req.pto_reason && req.pto_reason !== 'Planned' ? ` · ${req.pto_reason}` : '';
+            tdType.innerHTML = `<b class="pto-used">PTO</b>${why} · ${n} day${n === 1 ? '' : 's'}`;
           } else {
             tdType.textContent = 'Time Off';
           }
@@ -630,7 +641,7 @@ export function init() {
       updateTimeoffPtoInfo();
       if (modalRequestTimeoff) modalRequestTimeoff.classList.remove('hidden');
     });
-    ['timeoff-type', 'timeoff-start', 'timeoff-end'].forEach((id) =>
+    ['timeoff-type', 'timeoff-pto-reason', 'timeoff-start', 'timeoff-end'].forEach((id) =>
       document.getElementById(id)?.addEventListener('change', updateTimeoffPtoInfo),
     );
   }
@@ -661,6 +672,14 @@ export function init() {
         return;
       }
       const requestType = document.getElementById('timeoff-type')?.value || 'Time Off';
+      const ptoReason = document.getElementById('timeoff-pto-reason')?.value || 'Planned';
+      if (requestType === 'PTO' && !ptoNoticeOk(ptoReason, start)) {
+        showToast(
+          `Planned PTO must be asked for at least 2 weeks ahead — the earliest start is ${fmtLongDate(ptoEarliestPlannedStart())}. For a sick day or rain day, pick that under "PTO For"; otherwise request unpaid Time Off.`,
+          'error',
+        );
+        return;
+      }
       if (requestType === 'PTO') {
         const pto = state.portalPto;
         const days = listDatesInclusive(start, end).length;
@@ -684,7 +703,7 @@ export function init() {
             status: 'Pending',
             // Only sent for PTO so unpaid requests still work before the PTO
             // migration (the column defaults to 'Time Off').
-            ...(requestType === 'PTO' ? { request_type: 'PTO' } : {}),
+            ...(requestType === 'PTO' ? { request_type: 'PTO', pto_reason: ptoReason } : {}),
           },
         ]);
         if (error) throw error;
