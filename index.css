@@ -1233,6 +1233,19 @@ nav {
   justify-content: space-between;
 }
 .ts-meta b { color: var(--text); font-weight: 600; }
+.ts-meta.ts-pto { margin-top: 4px; }
+.ts-meta b.neg { color: var(--danger); }
+/* Paid time off (PTO) — one accent everywhere it appears. */
+.ts-day.pto { box-shadow: inset 0 -3px 0 #2980b9; }
+.ts-day .dpto {
+  font-size: 0.55rem;
+  font-weight: 800;
+  color: #2980b9;
+  letter-spacing: 0.3px;
+}
+.pto-used,
+.ts-meta b.pto-used { color: #2980b9; font-weight: 800; white-space: nowrap; }
+.sched-shift-cell.sched-pto { color: #2980b9; font-weight: 800; }
 .ts-manage {
   margin-top: 12px;
   width: 100%;

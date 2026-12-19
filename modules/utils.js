@@ -8,6 +8,9 @@ export const state = {
   pending2FAUser: null,
   pendingLoginTarget: 'manager',
   employeeMap: {},
+  // Structured payroll rows for the CSV exports (rebuilt by loadTimesheets).
+  biweeklyPayrollRows: [],
+  monthlyPayrollRows: [],
   currentPortalEmployee: null,
   selectedEmployeeForLogs: null,
   editingScheduleId: null,
@@ -317,6 +320,113 @@ export function calculatePayWithOvertime(weekHrsArray, rate) {
   return total;
 }
 
+// --- Paid Time Off (PTO) ---
+// Each employee gets DEFAULT_PTO_DAYS paid days off per calendar year
+// (users.pto_days_per_year). A manager uses one by typing "PTO" into that
+// employee's day on the schedule; saving the schedule records it in pto_days.
+
+export const DEFAULT_PTO_DAYS = 10;
+export const PTO_CELL = 'PTO';
+
+export function isPtoCell(val) {
+  return typeof val === 'string' && val.trim().toUpperCase() === PTO_CELL;
+}
+
+/** Local calendar date as 'YYYY-MM-DD'. */
+export function toDateKey(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Parse a 'YYYY-MM-DD' date column as local midnight (not UTC midnight). */
+export function parseLocalDate(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || ''));
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+/**
+ * Turn a month/day (from a header like "Wed 1/6") into a full date. Headers
+ * carry no year, so pick the year that puts the day closest to `refDate` —
+ * a schedule is always written within a few weeks of the days it covers.
+ */
+function closestYearDate(month, day, refDate) {
+  const ref = refDate.getTime();
+  let best = null;
+  for (const y of [refDate.getFullYear() - 1, refDate.getFullYear(), refDate.getFullYear() + 1]) {
+    const d = new Date(y, month - 1, day);
+    if (d.getMonth() !== month - 1) continue; // e.g. 2/29 in a non-leap year
+    if (!best || Math.abs(d.getTime() - ref) < Math.abs(best.getTime() - ref)) best = d;
+  }
+  return best;
+}
+
+/**
+ * The calendar date ('YYYY-MM-DD') of each schedule column, or null where it
+ * can't be told. Uses the dated headers ("Wed 1/6"); if the headers have no
+ * dates, counts forward from the start of the week range ("1/6 - 1/12").
+ */
+export function getScheduleColumnDates(content, refDate = new Date()) {
+  const headers = (content && content.headers) || [];
+  const fromHeaders = headers.map((h) => {
+    const m = String(h ?? '').match(/(\d{1,2})\/(\d{1,2})/);
+    const d = m ? closestYearDate(Number(m[1]), Number(m[2]), refDate) : null;
+    return d ? toDateKey(d) : null;
+  });
+  if (fromHeaders.some(Boolean)) return fromHeaders;
+
+  const m = String((content && content.weekRange) || '').match(/(\d{1,2})\/(\d{1,2})/);
+  const start = m ? closestYearDate(Number(m[1]), Number(m[2]), refDate) : null;
+  const count = headers.length || 7;
+  return Array.from({ length: count }, (_, i) => {
+    if (!start) return null;
+    const d = new Date(start);
+    d.setDate(start.getDate() + i);
+    return toDateKey(d);
+  });
+}
+
+/**
+ * PTO days a schedule assigns. `nameToId` maps a lower-cased employee name to
+ * their user id. Returns the dates the schedule covers, the employees listed
+ * on it (so a save can clear PTO that was removed), and the PTO days to keep.
+ */
+export function collectSchedulePtoDays(content, nameToId, refDate = new Date()) {
+  const dates = getScheduleColumnDates(content, refDate);
+  const coveredDates = [...new Set(dates.filter(Boolean))];
+  const userIds = new Set();
+  const days = [];
+  const seen = new Set();
+  ((content && content.rows) || []).forEach((row) => {
+    const userId = nameToId[String(row.employee || '').trim().toLowerCase()];
+    if (!userId) return;
+    userIds.add(userId);
+    (row.shifts || []).forEach((cell, i) => {
+      if (!isPtoCell(cell) || !dates[i]) return;
+      const key = `${userId}|${dates[i]}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      days.push({ user_id: userId, pto_date: dates[i] });
+    });
+  });
+  return { coveredDates, userIds: [...userIds], days };
+}
+
+/** Days left this year; never shown below zero. */
+export function getPtoDaysLeft(allowance, usedThisYear) {
+  const total = Number.isFinite(Number(allowance)) ? Number(allowance) : DEFAULT_PTO_DAYS;
+  return Math.max(0, total - (Number(usedThisYear) || 0));
+}
+
+/** Payroll export flag: '' when no PTO, 'PTO USED', or 'PTO USED x2' etc. */
+export function ptoUsedLabel(daysUsed) {
+  const n = Number(daysUsed) || 0;
+  if (n <= 0) return '';
+  return n === 1 ? 'PTO USED' : `PTO USED x${n}`;
+}
+
 // --- Geolocation ---
 // A reading fuzzier than this is treated as unusable regardless of the geofence
 // radius. Decoupled from the radius so a tight geofence doesn't reject normal
@@ -518,7 +628,7 @@ function formatClockPart(hour, minute) {
 
 /**
  * Normalize a schedule cell to explicit am/pm (e.g. "1-8" → "1pm-8pm").
- * OFF / OC / "-" / blank are returned in canonical form; unparseable strings
+ * OFF / OC / PTO / "-" / blank are returned in canonical form; unparseable strings
  * are returned trimmed unchanged.
  */
 export function formatShiftTimes(shiftStr) {
@@ -526,7 +636,7 @@ export function formatShiftTimes(shiftStr) {
   const raw = String(shiftStr).trim();
   if (!raw || raw === '-') return '-';
   const upper = raw.toUpperCase();
-  if (upper === 'OFF' || upper === 'OC') return upper;
+  if (upper === 'OFF' || upper === 'OC' || upper === PTO_CELL) return upper;
   const times = parseShiftTimes(raw);
   if (!times) return raw;
   return `${formatClockPart(times.start.hour, times.start.minute)}-${formatClockPart(times.end.hour, times.end.minute)}`;

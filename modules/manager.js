@@ -13,6 +13,11 @@ import {
   pickOpenInCreatedAtForSweepOut,
   confirmAppDialog,
   fetchAllRows,
+  DEFAULT_PTO_DAYS,
+  getPtoDaysLeft,
+  ptoUsedLabel,
+  parseLocalDate,
+  toDateKey,
 } from './utils.js';
 
 // Role hierarchy: what each role can access
@@ -327,7 +332,13 @@ export async function loadTimesheets() {
     const startOf3WeeksAgo = startOfWeek - 21 * 24 * 60 * 60 * 1000;
     const startOf4WeeksAgo = startOfWeek - 28 * 24 * 60 * 60 * 1000;
 
-    const [usersRes, logsRes, salesRes] = await Promise.all([
+    // PTO days from Jan 1 (for the yearly counter) or the start of the monthly
+    // view, whichever is earlier, through the end of next week (covers the
+    // biweekly cycle). PTO comes from a later migration, so these two queries
+    // may fail on an older database — PTO then simply doesn't show.
+    const yearStart = new Date(new Date().getFullYear(), 0, 1).getTime();
+    const ptoFrom = toDateKey(new Date(Math.min(yearStart, startOf4WeeksAgo)));
+    const [usersRes, logsRes, salesRes, ptoAllowanceRes, ptoDaysRes] = await Promise.all([
       window.supabaseClient
         .from('users')
         .select('id, name, payroll_name, pay_rate, is_salary, tax_status, role, is_approved, avatar'),
@@ -341,7 +352,9 @@ export async function loadTimesheets() {
       window.supabaseClient
         .from('sales')
         .select('employee_id, sale_type, item_description, created_at')
-        .gte('created_at', new Date(startOf4WeeksAgo).toISOString())
+        .gte('created_at', new Date(startOf4WeeksAgo).toISOString()),
+      window.supabaseClient.from('users').select('id, pto_days_per_year'),
+      window.supabaseClient.from('pto_days').select('user_id, pto_date').gte('pto_date', ptoFrom),
     ]);
 
     const usersData = usersRes.data;
@@ -397,7 +410,46 @@ export async function loadTimesheets() {
         autoSweepMonth: 0,
         currentStatus: 'OUT',
         lastIn: null,
+        ptoAllowance: DEFAULT_PTO_DAYS,
+        ptoUsedYear: 0,
+        ptoDaysLeft: DEFAULT_PTO_DAYS,
+        ptoWeekDays: [0, 0, 0, 0, 0, 0, 0],
+        ptoLastWeek: 0,
+        ptoWeek2: 0,
+        ptoWeek3: 0,
+        ptoWeek4: 0,
+        ptoBiweekly: 0,
       };
+    });
+
+    // --- PTO: yearly allowance, days used this year, and days used per pay week ---
+    if (!ptoAllowanceRes.error && ptoAllowanceRes.data) {
+      ptoAllowanceRes.data.forEach((u) => {
+        const emp = state.employeeMap[u.id];
+        if (emp && u.pto_days_per_year != null) emp.ptoAllowance = Number(u.pto_days_per_year);
+      });
+    }
+    if (!ptoDaysRes.error && ptoDaysRes.data) {
+      const endOfWeek = startOfWeek + 7 * 24 * 60 * 60 * 1000;
+      const nextYearStart = new Date(new Date().getFullYear() + 1, 0, 1).getTime();
+      ptoDaysRes.data.forEach((row) => {
+        const emp = state.employeeMap[row.user_id];
+        const date = parseLocalDate(row.pto_date);
+        if (!emp || !date) return;
+        const t = date.getTime();
+        if (t >= yearStart && t < nextYearStart) emp.ptoUsedYear += 1;
+
+        if (t >= startOfWeek && t < endOfWeek) emp.ptoWeekDays[(date.getDay() + 4) % 7] += 1;
+        else if (t >= startOfLastWeek && t < startOfWeek) emp.ptoLastWeek += 1;
+        else if (t >= startOf2WeeksAgo && t < startOfLastWeek) emp.ptoWeek2 += 1;
+        else if (t >= startOf3WeeksAgo && t < startOf2WeeksAgo) emp.ptoWeek3 += 1;
+        else if (t >= startOf4WeeksAgo && t < startOf3WeeksAgo) emp.ptoWeek4 += 1;
+
+        if (t >= biweeklyW1 && t < biweeklyNextW) emp.ptoBiweekly += 1;
+      });
+    }
+    Object.values(state.employeeMap).forEach((emp) => {
+      emp.ptoDaysLeft = getPtoDaysLeft(emp.ptoAllowance, emp.ptoUsedYear);
     });
 
     const getCommAmount = (sale) => {
@@ -516,6 +568,8 @@ export async function loadTimesheets() {
 
     // Structured rows for CSV export (decoupled from DOM layout)
     state.weeklyTimesheetRows = [];
+    state.biweeklyPayrollRows = [];
+    state.monthlyPayrollRows = [];
 
     let overtimeCount = 0;
     let pendingCount = 0;
@@ -560,6 +614,7 @@ export async function loadTimesheets() {
       const displayName = emp.payroll_name || emp.name;
       const safeName = displayName.replace(/"/g, '&quot;');
 
+      const ptoWeekDays = emp.ptoWeekDays.reduce((s, v) => s + v, 0);
       const weeklyPayVal = calculatePayWithOvertime([totalWeekHrsVal], emp.pay_rate);
       const estWeeklyPay = (emp.is_salary ? (emp.pay_rate / 2 + emp.commThisWeek) : (weeklyPayVal + emp.commThisWeek)).toFixed(2);
       const rateText = emp.is_salary
@@ -570,7 +625,10 @@ export async function loadTimesheets() {
       const weekStrip = emp.weekMs
         .map((ms, i) => {
           const h = ms / 3600000;
-          return `<div class="ts-day${h > 0 ? ' on' : ''}"><span class="dl">${dayLetters[i]}</span><span class="dv${h > 0 ? '' : ' zero'}" title="${dayNames[i]}">${h > 0 ? h.toFixed(1) : '–'}</span></div>`;
+          const pto = emp.ptoWeekDays[i] > 0;
+          const title = pto ? `${dayNames[i]} — PTO` : dayNames[i];
+          const ptoTag = pto ? `<span class="dpto">PTO</span>` : '';
+          return `<div class="ts-day${h > 0 ? ' on' : ''}${pto ? ' pto' : ''}"><span class="dl">${dayLetters[i]}</span><span class="dv${h > 0 ? '' : ' zero'}" title="${title}">${h > 0 ? h.toFixed(1) : '–'}</span>${ptoTag}</div>`;
         })
         .join('');
       const otTag = totalWeekHrsVal >= 40 ? ' <span class="ts-ot">OT</span>' : '';
@@ -598,6 +656,7 @@ export async function loadTimesheets() {
             <div class="ts-stat right"><span class="ts-big money">$${estWeeklyPay}${emp.is_salary ? ' <span class="ts-fixed">(Fixed)</span>' : ''}</span><span class="ts-unit">Est. pay</span></div>
           </div>
           <div class="ts-meta"><span>${rateText}</span><span>Comm: <b>$${emp.commThisWeek.toFixed(2)}</b></span><span>Last week <b>${totalLastWeekHrs}</b></span></div>
+          <div class="ts-meta ts-pto"><span>${ptoWeekDays > 0 ? `<b class="pto-used">${ptoUsedLabel(ptoWeekDays)}</b>` : 'No PTO this wk'}</span><span>PTO left <b class="${emp.ptoDaysLeft === 0 ? 'neg' : ''}">${emp.ptoDaysLeft} of ${emp.ptoAllowance} days</b></span></div>
           <button class="btn-primary btn-manage-logs ts-manage" data-id="${emp.id}" data-name="${safeName}">Manage</button>
         `;
         timesheetGrid.appendChild(card);
@@ -615,6 +674,7 @@ export async function loadTimesheets() {
         isSalary: !!emp.is_salary,
         lastWeek: parseFloat(totalLastWeekHrs) || 0,
         autoSweepCount: emp.autoSweepWeek || 0,
+        ptoDays: ptoWeekDays,
       });
 
       if (biweeklyHistoryBody) {
@@ -634,11 +694,27 @@ export async function loadTimesheets() {
           <td>${displayName}</td>
           <td>${w1Hrs}</td><td>${w2Hrs}</td>
           <td style="font-weight:bold;color:var(--primary);">${biweeklyTotal}</td>
+          <td>${emp.ptoBiweekly > 0 ? `<b class="pto-used">${ptoUsedLabel(emp.ptoBiweekly)}</b>` : '—'}</td>
+          <td style="${emp.ptoDaysLeft === 0 ? 'color:var(--danger);' : ''}">${emp.ptoDaysLeft} / ${emp.ptoAllowance}</td>
           <td style="font-weight:bold;color:var(--primary);">$${biweeklyComm.toFixed(2)}</td>
           <td style="font-weight:bold;color:var(--success);">$${biweeklyPay}${emp.is_salary ? ' <span style="font-size:0.7rem;color:var(--text-muted)">(Fixed)</span>' : ''}</td>
           <td><button class="btn-primary btn-manage-logs" data-id="${emp.id}" data-name="${safeName}" style="padding:5px 10px;font-size:0.8rem;cursor:pointer;border-radius:4px;border:none;">Manage</button></td>
         `;
         biweeklyHistoryBody.appendChild(trB);
+        state.biweeklyPayrollRows.push({
+          id: emp.id,
+          name: displayName,
+          w1: Number(w1Hrs),
+          w2: Number(w2Hrs),
+          total: Number(biweeklyTotal),
+          ptoDays: emp.ptoBiweekly,
+          commission: biweeklyComm,
+          isSalary: !!emp.is_salary,
+          payRate: emp.pay_rate,
+          estGross: parseFloat(biweeklyPay) || 0,
+          taxStatus: emp.tax_status || 'Single',
+          autoSweepCount: emp.autoSweepBiweekly || 0,
+        });
       }
 
       if (monthlyArchiveBody) {
@@ -653,6 +729,8 @@ export async function loadTimesheets() {
           Number(w4h)
         ).toFixed(2);
         const monthlyComm = emp.commThisWeek + emp.commLastWeek + emp.commWeek2 + emp.commWeek3 + emp.commWeek4;
+        const monthlyPtoDays =
+          ptoWeekDays + emp.ptoLastWeek + emp.ptoWeek2 + emp.ptoWeek3 + emp.ptoWeek4;
         const monthlyPay = (emp.is_salary
           ? emp.pay_rate + monthlyComm
           : calculatePayWithOvertime(
@@ -674,11 +752,25 @@ export async function loadTimesheets() {
           <td>${displayName}</td>
           <td>${w4h}</td><td>${w3h}</td><td>${w2h}</td><td>${totalLastWeekHrs}</td><td>${totalWeekHrs}</td>
           <td style="font-weight:bold;color:var(--primary);">${monthlyTotal}</td>
+          <td>${monthlyPtoDays > 0 ? `<b class="pto-used">${ptoUsedLabel(monthlyPtoDays)}</b>` : '—'}</td>
           <td style="font-weight:bold;color:var(--primary);">$${monthlyComm.toFixed(2)}</td>
           <td style="font-weight:bold;color:var(--success);">$${monthlyPay}${emp.is_salary ? ' <span style="font-size:0.7rem;color:var(--text-muted)">(Fixed)</span>' : ''}</td>
           <td><button class="btn-primary btn-manage-logs" data-id="${emp.id}" data-name="${safeName}" style="padding:5px 10px;font-size:0.8rem;cursor:pointer;border-radius:4px;border:none;">Manage</button></td>
         `;
         monthlyArchiveBody.appendChild(trM);
+        state.monthlyPayrollRows.push({
+          id: emp.id,
+          name: displayName,
+          weeks: [Number(w4h), Number(w3h), Number(w2h), Number(totalLastWeekHrs), Number(totalWeekHrs)],
+          total: Number(monthlyTotal),
+          ptoDays: monthlyPtoDays,
+          commission: monthlyComm,
+          isSalary: !!emp.is_salary,
+          payRate: emp.pay_rate,
+          estGross: parseFloat(monthlyPay) || 0,
+          taxStatus: emp.tax_status || 'Single',
+          autoSweepCount: emp.autoSweepMonth || 0,
+        });
       }
     });
 
@@ -782,6 +874,9 @@ export async function loadTimesheets() {
           const avatarUrl =
             (emp && emp.avatar) ||
             "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23ccc'><path d='M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z'/></svg>";
+          const safeReason = String(req.reason || 'No reason provided')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
           const tr = document.createElement('tr');
           tr.innerHTML = `
             <td style="font-weight: bold; display: flex; align-items: center; justify-content: flex-start; gap: 10px;">
@@ -789,7 +884,7 @@ export async function loadTimesheets() {
               ${empName}
             </td>
             <td>${req.start_date} to ${req.end_date}</td>
-            <td>${req.reason || 'No reason provided'}</td>
+            <td>${safeReason}</td>
             <td>
               <button class="btn btn-success btn-sm btn-approve-timeoff" data-id="${req.id}">Approve</button>
               <button class="btn btn-danger btn-sm btn-deny-timeoff" data-id="${req.id}">Deny</button>
@@ -999,6 +1094,11 @@ function wireExportButtons(w1Range, w2Range) {
   }
 }
 
+const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+const fmtHrs = (h) => (Number(h) || 0).toFixed(2);
+// Payroll exports flag PTO with a plain "PTO USED" marker (hours and pay for
+// PTO are handled by payroll); "PTO USED x2" when more than one day.
+
 function exportWeeklyCsv() {
   const rows = state.weeklyTimesheetRows || [];
   if (rows.length === 0) {
@@ -1006,10 +1106,10 @@ function exportWeeklyCsv() {
     return;
   }
   let csv =
-    '#,Employee,Status,Wed,Thu,Fri,Sat,Sun,Mon,Tue,Total This Week,Rate,Commission ($),Est. Weekly Gross ($),Tax Status,Est. Taxes ($),Est. Net Pay ($),Last Week Total,System Auto-Sweep Flags (week)\n';
+    '#,Employee,Status,Wed,Thu,Fri,Sat,Sun,Mon,Tue,Total This Week,PTO,Rate,Commission ($),Est. Weekly Gross ($),Tax Status,Est. Taxes ($),Est. Net Pay ($),Last Week Total,System Auto-Sweep Flags (week)\n';
   let count = 1;
   rows.forEach((r) => {
-    if (r.total === 0 && !r.isSalary) return;
+    if (r.total === 0 && !r.isSalary && !(r.ptoDays > 0)) return;
     const estTaxes = calculateEstimatedTaxes(r.estGross, r.taxStatus, r.isSalary, 52);
     const estNet = Math.max(0, r.estGross - estTaxes);
     const cells = [
@@ -1017,6 +1117,7 @@ function exportWeeklyCsv() {
       r.status,
       ...r.days.map((h) => (h > 0 ? h.toFixed(2) : '0')),
       r.total.toFixed(2),
+      ptoUsedLabel(r.ptoDays),
       r.rateText,
       (r.commission || 0).toFixed(2),
       r.estGross.toFixed(2),
@@ -1025,7 +1126,7 @@ function exportWeeklyCsv() {
       estNet.toFixed(2),
       r.lastWeek.toFixed(2),
       r.autoSweepCount > 0 ? `AUTO_SWEEP x${r.autoSweepCount}` : '',
-    ].map((v) => `"${String(v).replace(/"/g, '""')}"`);
+    ].map(csvCell);
     csv += `"${count++}",${cells.join(',')}\n`;
   });
   downloadCsv(csv, `Payroll_Export_${new Date().toLocaleDateString().replace(/\//g, '-')}.csv`);
@@ -1033,47 +1134,34 @@ function exportWeeklyCsv() {
 }
 
 function exportBiweeklyCsv(w1Range, w2Range) {
-  const rows = document.querySelectorAll('#biweekly-history-body-payroll tr');
+  const rows = state.biweeklyPayrollRows || [];
   if (rows.length === 0) {
     showToast('No data to export', 'warning');
     return;
   }
-  let csv = `#,Employee,Week 1 (${w1Range}) (Hrs),Week 2 (${w2Range}) (Hrs),Biweekly Total (Hrs),Commission ($),Type,Rate/Salary,Est. Gross Pay ($),Tax Status,Est. Taxes ($),Est. Net Pay ($),System Auto-Sweep Flags (biweekly)\n`;
+  let csv = `#,Employee,Week 1 (${w1Range}) (Hrs),Week 2 (${w2Range}) (Hrs),Biweekly Total (Hrs),PTO,Commission ($),Type,Rate/Salary,Est. Gross Pay ($),Tax Status,Est. Taxes ($),Est. Net Pay ($),System Auto-Sweep Flags (biweekly)\n`;
   let count = 1;
-  rows.forEach((row) => {
-    const cols = row.querySelectorAll('td');
-    if (cols.length < 5) return;
-    const empId = row.dataset.id;
-    const emp = state.employeeMap[empId];
-    const isSalary = row.dataset.isSalary === 'true' || (emp && emp.is_salary) || false;
-    const payRate = parseFloat(row.dataset.payRate) || (emp ? emp.pay_rate : 0);
-    const biweeklyTotal = parseFloat(cols[3].textContent.trim()) || 0;
-    if (biweeklyTotal === 0 && !isSalary) return;
-
-    const commission = parseFloat(cols[4] ? cols[4].textContent.replace(/[^0-9.-]/g, '') : '0') || 0;
-    const estGross = parseFloat(cols[5] ? cols[5].textContent.replace(/[^0-9.-]/g, '') : '0') || 0;
-    const taxStatus = emp ? emp.tax_status || 'Single' : 'Single';
-    const estTaxes = calculateEstimatedTaxes(estGross, taxStatus, isSalary, 26);
-    const estNet = Math.max(0, estGross - estTaxes);
-    const autoSweepCount = parseInt(row.dataset.autoSweepCount || '0', 10) || 0;
-
-    let rowData = [`"${count++}"`];
-    for (let i = 0; i < 4; i++) {
-      let text = cols[i].textContent.replace(/[\r\n]+/g, '').trim();
-      if (i === 0) text = formatNameLastFirst(text);
-      rowData.push(`"${text.replace(/"/g, '""')}"`);
-    }
-    rowData.push(
-      `"${commission.toFixed(2)}"`,
-      `"${isSalary ? 'Salary' : 'Hourly'}"`,
-      `"${payRate}"`,
-      `"${estGross.toFixed(2)}"`,
-      `"${taxStatus}"`,
-      `"${estTaxes.toFixed(2)}"`,
-      `"${estNet.toFixed(2)}"`,
-      `"${autoSweepCount > 0 ? `AUTO_SWEEP x${autoSweepCount}` : ''}"`,
-    );
-    csv += rowData.join(',') + '\n';
+  rows.forEach((r) => {
+    if (r.total === 0 && !r.isSalary && !(r.ptoDays > 0)) return;
+    const estTaxes = calculateEstimatedTaxes(r.estGross, r.taxStatus, r.isSalary, 26);
+    const estNet = Math.max(0, r.estGross - estTaxes);
+    const cells = [
+      count++,
+      formatNameLastFirst(r.name),
+      fmtHrs(r.w1),
+      fmtHrs(r.w2),
+      fmtHrs(r.total),
+      ptoUsedLabel(r.ptoDays),
+      r.commission.toFixed(2),
+      r.isSalary ? 'Salary' : 'Hourly',
+      r.payRate,
+      r.estGross.toFixed(2),
+      r.taxStatus,
+      estTaxes.toFixed(2),
+      estNet.toFixed(2),
+      r.autoSweepCount > 0 ? `AUTO_SWEEP x${r.autoSweepCount}` : '',
+    ].map(csvCell);
+    csv += cells.join(',') + '\n';
   });
   downloadCsv(
     csv,
@@ -1083,48 +1171,34 @@ function exportBiweeklyCsv(w1Range, w2Range) {
 }
 
 function exportMonthlyCsv() {
-  const rows = document.querySelectorAll('#monthly-archive-body-payroll tr');
+  const rows = state.monthlyPayrollRows || [];
   if (rows.length === 0) {
     showToast('No data to export', 'warning');
     return;
   }
   let csv =
-    '#,Employee,4 Weeks Ago,3 Weeks Ago,2 Weeks Ago,Last Week,This Week,Monthly Total (Hrs),Commission ($),Type,Rate/Salary,Est. Gross Pay ($),Tax Status,Est. Taxes ($),Est. Net Pay ($),System Auto-Sweep Flags (monthly)\n';
+    '#,Employee,4 Weeks Ago,3 Weeks Ago,2 Weeks Ago,Last Week,This Week,Monthly Total (Hrs),PTO,Commission ($),Type,Rate/Salary,Est. Gross Pay ($),Tax Status,Est. Taxes ($),Est. Net Pay ($),System Auto-Sweep Flags (monthly)\n';
   let count = 1;
-  rows.forEach((row) => {
-    const cols = row.querySelectorAll('td');
-    if (cols.length < 8) return;
-    const empId = row.dataset.id;
-    const emp = state.employeeMap[empId];
-    const isSalary = row.dataset.isSalary === 'true' || (emp && emp.is_salary) || false;
-    const payRate = parseFloat(row.dataset.payRate) || (emp ? emp.pay_rate : 0);
-    const monthlyTotal = parseFloat(cols[6].textContent.trim()) || 0;
-    if (monthlyTotal === 0 && !isSalary) return;
-
-    const commission = parseFloat(cols[7] ? cols[7].textContent.replace(/[^0-9.-]/g, '') : '0') || 0;
-    const estGross = parseFloat(cols[8] ? cols[8].textContent.replace(/[^0-9.-]/g, '') : '0') || 0;
-    const taxStatus = emp ? emp.tax_status || 'Single' : 'Single';
-    const estTaxes = calculateEstimatedTaxes(estGross, taxStatus, isSalary, 12);
-    const estNet = Math.max(0, estGross - estTaxes);
-    const autoSweepCount = parseInt(row.dataset.autoSweepCount || '0', 10) || 0;
-
-    let rowData = [`"${count++}"`];
-    for (let i = 0; i < 7; i++) {
-      let text = cols[i].textContent.replace(/[\r\n]+/g, '').trim();
-      if (i === 0) text = formatNameLastFirst(text);
-      rowData.push(`"${text.replace(/"/g, '""')}"`);
-    }
-    rowData.push(
-      `"${commission.toFixed(2)}"`,
-      `"${isSalary ? 'Salary' : 'Hourly'}"`,
-      `"${payRate}"`,
-      `"${estGross.toFixed(2)}"`,
-      `"${taxStatus}"`,
-      `"${estTaxes.toFixed(2)}"`,
-      `"${estNet.toFixed(2)}"`,
-      `"${autoSweepCount > 0 ? `AUTO_SWEEP x${autoSweepCount}` : ''}"`,
-    );
-    csv += rowData.join(',') + '\n';
+  rows.forEach((r) => {
+    if (r.total === 0 && !r.isSalary && !(r.ptoDays > 0)) return;
+    const estTaxes = calculateEstimatedTaxes(r.estGross, r.taxStatus, r.isSalary, 12);
+    const estNet = Math.max(0, r.estGross - estTaxes);
+    const cells = [
+      count++,
+      formatNameLastFirst(r.name),
+      ...r.weeks.map(fmtHrs),
+      fmtHrs(r.total),
+      ptoUsedLabel(r.ptoDays),
+      r.commission.toFixed(2),
+      r.isSalary ? 'Salary' : 'Hourly',
+      r.payRate,
+      r.estGross.toFixed(2),
+      r.taxStatus,
+      estTaxes.toFixed(2),
+      estNet.toFixed(2),
+      r.autoSweepCount > 0 ? `AUTO_SWEEP x${r.autoSweepCount}` : '',
+    ].map(csvCell);
+    csv += cells.join(',') + '\n';
   });
   downloadCsv(
     csv,
@@ -1792,6 +1866,17 @@ export function init() {
       const roleEl = document.getElementById('edit-employee-role');
       const role = roleEl ? roleEl.value : 'Employee';
       const managerPassword = document.getElementById('edit-employee-password')?.value || '';
+      // Only write the PTO allowance when the manager changed it, so saving other
+      // details on a database without the PTO migration still works normally.
+      const ptoEl = document.getElementById('edit-employee-pto-allowance');
+      const ptoAllowanceRaw = ptoEl ? ptoEl.value.trim() : '';
+      const ptoChanged =
+        !!ptoEl && ptoAllowanceRaw !== '' && ptoAllowanceRaw !== ptoEl.dataset.original;
+      const ptoAllowance = ptoChanged ? Number(ptoAllowanceRaw) : null;
+      if (ptoAllowance !== null && !(Number.isInteger(ptoAllowance) && ptoAllowance >= 0)) {
+        showToast('PTO days per year must be a whole number', 'error');
+        return;
+      }
 
       if (!firstName || !lastName || !loginName) {
         showToast('All name fields are required', 'error');
@@ -1816,6 +1901,7 @@ export function init() {
           role: role,
         };
         if (taxStatus !== null) payload.tax_status = taxStatus;
+        if (ptoAllowance !== null) payload.pto_days_per_year = ptoAllowance;
         if (isLeadership) {
           if (managerPassword) payload.password = managerPassword; // set / change dashboard password
           // otherwise keep their existing password
@@ -1827,7 +1913,9 @@ export function init() {
           .from('users')
           .update(payload)
           .eq('id', state.selectedEmployeeForLogs);
+        let ptoSaved = ptoAllowance !== null;
         if (error) {
+          ptoSaved = false;
           // Retry without optional columns
           const { error: retryError } = await window.supabaseClient
             .from('users')
@@ -1848,7 +1936,14 @@ export function init() {
             tax_status: taxStatus,
             role: role,
           });
+          if (ptoSaved) {
+            const e = state.employeeMap[state.selectedEmployeeForLogs];
+            e.ptoAllowance = ptoAllowance;
+            e.ptoDaysLeft = getPtoDaysLeft(ptoAllowance, e.ptoUsedYear);
+          }
         }
+        if (ptoSaved) ptoEl.dataset.original = ptoAllowanceRaw;
+        renderPtoCounter(state.employeeMap[state.selectedEmployeeForLogs]);
         const pwdEl = document.getElementById('edit-employee-password');
         if (pwdEl) pwdEl.value = '';
         toggleEditEmployeePassword();
@@ -1893,7 +1988,7 @@ export function init() {
 
     if (!emps.length) {
       editEmployeesBody.innerHTML =
-        '<tr><td colspan="3" style="text-align:center;color:var(--text-muted);padding:15px;">No employees found</td></tr>';
+        '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:15px;">No employees found</td></tr>';
       return;
     }
     editEmployeesBody.innerHTML = emps
@@ -1902,6 +1997,7 @@ export function init() {
         return `<tr>
         <td>${escHtml(displayName)}</td>
         <td>${escHtml(e.role || 'Employee')}</td>
+        <td style="${e.ptoDaysLeft === 0 ? 'color:var(--danger);font-weight:bold;' : ''}">${e.ptoDaysLeft ?? DEFAULT_PTO_DAYS} of ${e.ptoAllowance ?? DEFAULT_PTO_DAYS}</td>
         <td><button class="btn-primary btn-edit-emp" data-id="${escHtml(e.id)}" data-name="${escHtml(displayName)}" style="padding:5px 10px;font-size:0.8rem;cursor:pointer;border-radius:4px;border:none;">Edit</button></td>
       </tr>`;
       })
@@ -2224,6 +2320,47 @@ export function init() {
   }
 }
 
+// --- PTO counter (Edit Employee panel) ---
+function renderPtoCounter(emp, dates) {
+  const leftEl = document.getElementById('edit-employee-pto-left');
+  const usedEl = document.getElementById('edit-employee-pto-used');
+  if (!leftEl || !usedEl) return;
+  const allowance = emp ? emp.ptoAllowance ?? DEFAULT_PTO_DAYS : DEFAULT_PTO_DAYS;
+  const used = emp ? emp.ptoUsedYear || 0 : 0;
+  const left = getPtoDaysLeft(allowance, used);
+  leftEl.textContent = `${left} of ${allowance}`;
+  leftEl.style.color = left === 0 ? 'var(--danger)' : 'var(--primary)';
+  let usedText = `${used} day${used === 1 ? '' : 's'} used in ${new Date().getFullYear()}`;
+  if (used > allowance) usedText += ` — ${used - allowance} over`;
+  if (dates && dates.length) {
+    const fmt = (d) => {
+      const dt = parseLocalDate(d);
+      return dt ? `${dt.getMonth() + 1}/${dt.getDate()}` : d;
+    };
+    usedText += `: ${dates.map(fmt).join(', ')}`;
+  }
+  usedEl.textContent = usedText;
+}
+
+async function loadPtoDatesForCounter(userId) {
+  const year = new Date().getFullYear();
+  const { data, error } = await window.supabaseClient
+    .from('pto_days')
+    .select('pto_date')
+    .eq('user_id', userId)
+    .gte('pto_date', `${year}-01-01`)
+    .lte('pto_date', `${year}-12-31`)
+    .order('pto_date', { ascending: true });
+  // The modal may have moved on to another employee while this loaded.
+  if (error || !data || state.selectedEmployeeForLogs !== userId) return;
+  const emp = state.employeeMap[userId];
+  if (emp) {
+    emp.ptoUsedYear = data.length;
+    emp.ptoDaysLeft = getPtoDaysLeft(emp.ptoAllowance, emp.ptoUsedYear);
+  }
+  renderPtoCounter(emp, data.map((r) => r.pto_date));
+}
+
 function openFullPhoto(src) {
   const modal = document.getElementById('modal-view-photo');
   const fullImg = document.getElementById('full-size-photo');
@@ -2249,6 +2386,13 @@ export async function openManageLogs(userId, userName, options = {}) {
   if (taxEl) taxEl.value = emp ? emp.tax_status || '' : '';
   const roleEl = document.getElementById('edit-employee-role');
   if (roleEl) roleEl.value = emp ? emp.role || 'Employee' : 'Employee';
+  const ptoEl = document.getElementById('edit-employee-pto-allowance');
+  if (ptoEl) {
+    ptoEl.value = String(emp ? emp.ptoAllowance ?? DEFAULT_PTO_DAYS : DEFAULT_PTO_DAYS);
+    ptoEl.dataset.original = ptoEl.value;
+  }
+  renderPtoCounter(emp);
+  loadPtoDatesForCounter(userId);
   const pwdInput = document.getElementById('edit-employee-password');
   if (pwdInput) pwdInput.value = '';
   toggleEditEmployeePassword();
