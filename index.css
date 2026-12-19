@@ -257,6 +257,7 @@ nav {
 .view {
   padding: 50px;
   height: 100%;
+  min-width: 0; /* let wide tables scroll inside their container instead of widening the page */
   display: none;
   flex-direction: column;
   align-items: center;
@@ -893,7 +894,25 @@ nav {
   }
 
   /* ── Payroll: scrollable tables ── */
-  #payroll-dashboard .table-container { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  #payroll-dashboard,
+  #payroll-dashboard > div,
+  #biweekly-history-section,
+  #monthly-archive-section {
+    min-width: 0;
+    max-width: 100%;
+  }
+  #payroll-dashboard .table-container {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+  }
+  /* Section title + export button: wrap instead of pushing off-screen */
+  #biweekly-history-section > div:first-child,
+  #monthly-archive-section > div:first-child {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
 
   /* ── Manager timesheet / logs: ensure horizontal scroll works ── */
   #manager-dashboard .table-container {
