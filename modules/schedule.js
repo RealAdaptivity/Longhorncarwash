@@ -6,7 +6,8 @@ import {
   normalizeScheduleCellValue,
   isPtoCell,
   collectSchedulePtoDays,
-  DEFAULT_PTO_DAYS,
+  getPtoPeriod,
+  getPtoSummary,
   toDateKey,
 } from './utils.js';
 
@@ -110,43 +111,59 @@ async function fetchNameToUser() {
 }
 
 /**
- * Before saving: list employees this schedule would push past their yearly PTO
- * allowance. Counts PTO already recorded for other dates plus the PTO cells on
- * this schedule, per calendar year.
+ * Before saving: list employees this schedule would push past the PTO they
+ * have in a PTO year (earned from their start date, plus manager adjustments).
+ * Counts PTO already recorded for other dates plus the PTO cells here.
  */
 async function findPtoOverages(scheduleData) {
   const nameToId = await fetchNameToUser();
   const { coveredDates, days } = collectSchedulePtoDays(scheduleData, nameToId);
   if (!days.length) return [];
   const userIds = [...new Set(days.map((d) => d.user_id))];
-  const years = [...new Set(days.map((d) => d.pto_date.slice(0, 4)))];
-  const [usersRes, recordedRes] = await Promise.all([
-    window.supabaseClient.from('users').select('id, name, pto_days_per_year').in('id', userIds),
+  const since = new Date(Date.now() - 400 * 86400000);
+  const [usersRes, recordedRes, adjRes] = await Promise.all([
+    window.supabaseClient.from('users').select('id, name, hire_date').in('id', userIds),
     window.supabaseClient
       .from('pto_days')
       .select('user_id, pto_date')
       .in('user_id', userIds)
-      .gte('pto_date', `${years.sort()[0]}-01-01`)
-      .lte('pto_date', `${years.sort()[years.length - 1]}-12-31`),
+      .gte('pto_date', toDateKey(since)),
+    window.supabaseClient
+      .from('pto_adjustments')
+      .select('user_id, days, created_at')
+      .in('user_id', userIds)
+      .gte('created_at', since.toISOString()),
   ]);
-  if (usersRes.error || recordedRes.error) return []; // PTO migration not applied yet
+  if (usersRes.error || recordedRes.error || adjRes.error) return []; // PTO not set up yet
   const covered = new Set(coveredDates);
-  const counts = {};
-  const add = (userId, date) => {
-    const key = `${userId}|${date.slice(0, 4)}`;
-    counts[key] = (counts[key] || 0) + 1;
-  };
-  (recordedRes.data || []).forEach((r) => {
-    if (!covered.has(r.pto_date)) add(r.user_id, r.pto_date);
-  });
-  days.forEach((d) => add(d.user_id, d.pto_date));
   const overages = [];
   (usersRes.data || []).forEach((u) => {
-    const allowance = u.pto_days_per_year ?? DEFAULT_PTO_DAYS;
-    years.forEach((y) => {
-      const used = counts[`${u.id}|${y}`] || 0;
-      if (used > allowance) overages.push(`${u.name} (${used} of ${allowance} days in ${y})`);
-    });
+    const mine = days.filter((d) => d.user_id === u.id).map((d) => d.pto_date);
+    const ptoDates = [
+      ...(recordedRes.data || [])
+        .filter((r) => r.user_id === u.id && !covered.has(r.pto_date))
+        .map((r) => r.pto_date),
+      ...mine,
+    ];
+    const adjustments = (adjRes.data || []).filter((a) => a.user_id === u.id);
+    // Check each PTO year this schedule touches, as of its last PTO day in it
+    // (so PTO earned by then — e.g. at 90 days — counts).
+    const checked = new Set();
+    [...mine]
+      .sort()
+      .reverse()
+      .forEach((d) => {
+        const asOf = new Date(`${d}T12:00:00`);
+        const periodKey = toDateKey(getPtoPeriod(u.hire_date, asOf).start);
+        if (checked.has(periodKey)) return;
+        checked.add(periodKey);
+        const summary = getPtoSummary({ hireDate: u.hire_date, ptoDates, adjustments, asOf });
+        if (summary.left < 0) {
+          overages.push(
+            `${u.name} (${summary.used} used, ${summary.earned + summary.adjusted} available)`,
+          );
+        }
+      });
   });
   return overages;
 }
@@ -167,7 +184,9 @@ async function syncSchedulePtoDays(scheduleId, scheduleData) {
       .from('pto_days')
       .delete()
       .in('user_id', userIds)
-      .in('pto_date', coveredDates);
+      .in('pto_date', coveredDates)
+      // PTO from approved requests isn't the schedule's to remove.
+      .is('time_off_request_id', null);
     if (error) throw error;
   }
   if (days.length) {
@@ -1116,6 +1135,7 @@ export function init() {
             .from('pto_days')
             .delete()
             .eq('schedule_id', e.target.dataset.id)
+            .is('time_off_request_id', null)
             .gte('pto_date', toDateKey(new Date()));
           if (ptoErr) console.warn('Could not clear upcoming PTO for schedule', ptoErr);
           const { error } = await window.supabaseClient

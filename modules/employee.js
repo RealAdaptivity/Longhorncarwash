@@ -4,7 +4,56 @@ import {
   getStartOfWeek,
   getBiweeklyWeeks,
   calculateEstimatedTaxes,
+  getPtoSummary,
+  listDatesInclusive,
+  toDateKey,
 } from './utils.js';
+
+// --- PTO standing on the employee dashboard ---
+async function loadMyPto(userId) {
+  const since = new Date(Date.now() - 370 * 86400000);
+  const [hireRes, daysRes, adjRes] = await Promise.all([
+    window.supabaseClient.from('users').select('hire_date').eq('id', userId).single(),
+    window.supabaseClient
+      .from('pto_days')
+      .select('pto_date')
+      .eq('user_id', userId)
+      .gte('pto_date', toDateKey(since)),
+    window.supabaseClient
+      .from('pto_adjustments')
+      .select('days, created_at')
+      .eq('user_id', userId)
+      .gte('created_at', since.toISOString()),
+  ]);
+  if (hireRes.error || daysRes.error || adjRes.error) return null; // PTO not set up yet
+  return getPtoSummary({
+    hireDate: hireRes.data ? hireRes.data.hire_date : null,
+    ptoDates: (daysRes.data || []).map((r) => r.pto_date),
+    adjustments: adjRes.data || [],
+  });
+}
+
+const requestDays = (req) => listDatesInclusive(req.start_date, req.end_date).length;
+
+function updateTimeoffPtoInfo() {
+  const info = document.getElementById('timeoff-pto-info');
+  const type = document.getElementById('timeoff-type')?.value;
+  if (!info) return;
+  const pto = state.portalPto;
+  if (type !== 'PTO' || !pto) {
+    info.textContent = type === 'PTO' ? '' : 'Unpaid — does not use PTO days.';
+    return;
+  }
+  const start = document.getElementById('timeoff-start')?.value;
+  const end = document.getElementById('timeoff-end')?.value;
+  const days = start && end ? listDatesInclusive(start, end).length : 0;
+  const available = pto.left - (state.portalPtoPending || 0);
+  let text = `${available} PTO day${available === 1 ? '' : 's'} available`;
+  if (state.portalPtoPending) text += ` (${state.portalPtoPending} waiting on approval)`;
+  if (days) text += ` · this request uses ${days}`;
+  info.textContent = text;
+  info.style.color = days > available ? 'var(--danger)' : 'var(--text-muted)';
+}
 
 // Decode + compress a camera photo into a small square avatar without ever
 // holding the full-resolution bitmap in memory. Phone cameras produce
@@ -304,12 +353,40 @@ export async function loadEmployeePortal(userId, name) {
     }
 
     // Time off requests
+    // PTO left
+    const pto = await loadMyPto(userId);
+    state.portalPto = pto;
+    const ptoCard = document.getElementById('emp-pto-card');
+    if (ptoCard) ptoCard.classList.toggle('hidden', !pto);
+    const ptoOption = document.querySelector('#timeoff-type option[value="PTO"]');
+    if (ptoOption) ptoOption.disabled = !pto;
+    const typeSelect = document.getElementById('timeoff-type');
+    if (typeSelect && !pto) typeSelect.value = 'Time Off';
+    if (pto) {
+      const leftEl = document.getElementById('emp-pto-left');
+      if (leftEl) {
+        leftEl.textContent = String(pto.left);
+        leftEl.style.color = pto.left <= 0 ? 'var(--danger)' : '#2980b9';
+      }
+      const nextEl = document.getElementById('emp-pto-next');
+      if (nextEl && pto.nextGrant) {
+        const d = pto.nextGrant.date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+        nextEl.textContent = pto.nextGrant.reset
+          ? `Resets to ${pto.nextGrant.days} days on ${d}`
+          : `+${pto.nextGrant.days} days on ${d}`;
+      }
+    }
+
     if (empTimeoffBody) {
+      // select('*') so request_type comes along when the PTO migration is applied.
       const { data: timeoffs, error: toError } = await window.supabaseClient
         .from('time_off_requests')
-        .select('id, start_date, end_date, reason, status')
+        .select('*')
         .eq('user_id', userId)
         .order('created_at', { ascending: false });
+      state.portalPtoPending = (!toError && timeoffs ? timeoffs : [])
+        .filter((r) => r.request_type === 'PTO' && String(r.status).toLowerCase() === 'pending')
+        .reduce((sum, r) => sum + requestDays(r), 0);
       if (!toError && timeoffs) {
         empTimeoffBody.innerHTML = '';
         timeoffs.forEach((req) => {
@@ -323,10 +400,18 @@ export async function loadEmployeePortal(userId, name) {
           td1.textContent = `${req.start_date} to ${req.end_date}`;
           const td2 = document.createElement('td');
           td2.textContent = req.reason;
+          const tdType = document.createElement('td');
+          if (req.request_type === 'PTO') {
+            const n = requestDays(req);
+            tdType.innerHTML = `<b class="pto-used">PTO</b> · ${n} day${n === 1 ? '' : 's'}`;
+          } else {
+            tdType.textContent = 'Time Off';
+          }
           const td3 = document.createElement('td');
           td3.style.cssText = `color:${colors[req.status] || 'var(--text-muted)'};font-weight:bold;`;
           td3.textContent = req.status;
           tr.appendChild(td1);
+          tr.appendChild(tdType);
           tr.appendChild(td2);
           tr.appendChild(td3);
           empTimeoffBody.appendChild(tr);
@@ -542,8 +627,12 @@ export function init() {
   // Time off request
   if (btnShowRequestTimeoff) {
     btnShowRequestTimeoff.addEventListener('click', () => {
+      updateTimeoffPtoInfo();
       if (modalRequestTimeoff) modalRequestTimeoff.classList.remove('hidden');
     });
+    ['timeoff-type', 'timeoff-start', 'timeoff-end'].forEach((id) =>
+      document.getElementById(id)?.addEventListener('change', updateTimeoffPtoInfo),
+    );
   }
 
   if (btnCancelTimeoff) {
@@ -571,6 +660,19 @@ export function init() {
         showToast('End date must be after start date', 'error');
         return;
       }
+      const requestType = document.getElementById('timeoff-type')?.value || 'Time Off';
+      if (requestType === 'PTO') {
+        const pto = state.portalPto;
+        const days = listDatesInclusive(start, end).length;
+        const available = pto ? pto.left - (state.portalPtoPending || 0) : 0;
+        if (!pto || days > available) {
+          showToast(
+            `Not enough PTO: this request is ${days} day${days === 1 ? '' : 's'}, you have ${Math.max(0, available)} available. Request unpaid Time Off instead, or ask your manager.`,
+            'error',
+          );
+          return;
+        }
+      }
 
       try {
         const { error } = await window.supabaseClient.from('time_off_requests').insert([
@@ -580,10 +682,13 @@ export function init() {
             end_date: end,
             reason,
             status: 'Pending',
+            // Only sent for PTO so unpaid requests still work before the PTO
+            // migration (the column defaults to 'Time Off').
+            ...(requestType === 'PTO' ? { request_type: 'PTO' } : {}),
           },
         ]);
         if (error) throw error;
-        showToast('Time off request submitted!');
+        showToast(requestType === 'PTO' ? 'PTO request submitted!' : 'Time off request submitted!');
         if (modalRequestTimeoff) modalRequestTimeoff.classList.add('hidden');
         ['timeoff-start', 'timeoff-end', 'timeoff-reason'].forEach((id) => {
           const el = document.getElementById(id);

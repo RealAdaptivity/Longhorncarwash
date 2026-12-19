@@ -2,13 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  DEFAULT_PTO_DAYS,
+  PTO_ANNUAL_DAYS,
   isPtoCell,
   toDateKey,
   parseLocalDate,
   getScheduleColumnDates,
   collectSchedulePtoDays,
-  getPtoDaysLeft,
+  getPtoPeriod,
+  getPtoSummary,
   ptoUsedLabel,
   formatShiftTimes,
   normalizeScheduleCellValue,
@@ -126,13 +127,92 @@ test('collectSchedulePtoDays: name match ignores case and spacing; no duplicates
   assert.deepEqual(days, [{ user_id: 'u1', pto_date: '2026-12-23' }]);
 });
 
-test('getPtoDaysLeft: 10-day default, never below zero', () => {
-  assert.equal(DEFAULT_PTO_DAYS, 10);
-  assert.equal(getPtoDaysLeft(10, 3), 7);
-  assert.equal(getPtoDaysLeft(10, 0), 10);
-  assert.equal(getPtoDaysLeft(10, 12), 0);
-  assert.equal(getPtoDaysLeft(undefined, 2), 8);
-  assert.equal(getPtoDaysLeft(5, 1), 4);
+const ymd = (d) => toDateKey(d);
+
+test('getPtoPeriod: nothing before 90 days', () => {
+  const p = getPtoPeriod('2026-10-01', new Date(2026, 11, 19)); // day 79
+  assert.equal(p.earned, 0);
+  assert.equal(p.firstYear, true);
+  assert.equal(ymd(p.start), '2026-10-01');
+  assert.equal(ymd(p.end), '2027-10-01');
+  assert.equal(ymd(p.nextGrant.date), '2026-12-30'); // day 90
+  assert.equal(p.nextGrant.days, 5);
+});
+
+test('getPtoPeriod: 5 days from day 90, 10 from 6 months', () => {
+  assert.equal(getPtoPeriod('2026-10-01', new Date(2026, 11, 29)).earned, 0); // day 89
+  assert.equal(getPtoPeriod('2026-10-01', new Date(2026, 11, 30)).earned, 5); // day 90
+  const atFive = getPtoPeriod('2026-10-01', new Date(2027, 2, 31));
+  assert.equal(atFive.earned, 5);
+  assert.equal(ymd(atFive.nextGrant.date), '2027-04-01');
+  const atTen = getPtoPeriod('2026-10-01', new Date(2027, 3, 1)); // 6 months
+  assert.equal(atTen.earned, 10);
+  assert.equal(ymd(atTen.nextGrant.date), '2027-10-01');
+  assert.equal(atTen.nextGrant.reset, true);
+});
+
+test('getPtoPeriod: every anniversary resets to 10 for the next year', () => {
+  const p = getPtoPeriod('2024-03-04', new Date(2026, 11, 19));
+  assert.equal(p.earned, PTO_ANNUAL_DAYS);
+  assert.equal(p.firstYear, false);
+  assert.equal(ymd(p.start), '2026-03-04');
+  assert.equal(ymd(p.end), '2027-03-04');
+  // The anniversary day itself starts the new year.
+  assert.equal(ymd(getPtoPeriod('2024-03-04', new Date(2027, 2, 4)).start), '2027-03-04');
+  assert.equal(ymd(getPtoPeriod('2024-03-04', new Date(2027, 2, 3)).start), '2026-03-04');
+});
+
+test('getPtoPeriod: month-end and leap-day start dates', () => {
+  // Aug 31 + 6 months → Feb 28
+  assert.equal(getPtoPeriod('2026-08-31', new Date(2027, 1, 27)).earned, 5);
+  assert.equal(getPtoPeriod('2026-08-31', new Date(2027, 1, 28)).earned, 10);
+  // Feb 29 hire → anniversary Feb 28 in non-leap years
+  assert.equal(ymd(getPtoPeriod('2024-02-29', new Date(2026, 5, 1)).start), '2026-02-28');
+});
+
+test('getPtoPeriod: future start date earns nothing yet', () => {
+  const p = getPtoPeriod('2027-01-15', new Date(2026, 11, 19));
+  assert.equal(p.earned, 0);
+  assert.equal(ymd(p.start), '2027-01-15');
+});
+
+test('getPtoPeriod: no start date → calendar year with 10 days', () => {
+  const p = getPtoPeriod(null, new Date(2026, 11, 19));
+  assert.equal(p.hasStartDate, false);
+  assert.equal(p.earned, 10);
+  assert.equal(ymd(p.start), '2026-01-01');
+  assert.equal(ymd(p.end), '2027-01-01');
+});
+
+test('getPtoSummary: earned + manager adjustments − PTO used this PTO year', () => {
+  const s = getPtoSummary({
+    hireDate: '2024-03-04',
+    ptoDates: ['2026-03-03', '2026-03-04', '2026-07-10', '2027-01-02', '2027-03-04'],
+    adjustments: [
+      { days: 2, created_at: '2026-05-01T15:00:00Z' },
+      { days: -1, created_at: '2026-06-01T15:00:00Z' },
+      { days: 5, created_at: '2025-12-01T15:00:00Z' }, // previous PTO year
+    ],
+    asOf: new Date(2026, 11, 19),
+  });
+  assert.equal(s.used, 3); // 3/4, 7/10 and the already-scheduled 1/2
+  assert.equal(s.adjusted, 1);
+  assert.equal(s.left, 10 + 1 - 3);
+});
+
+test('getPtoSummary: can go negative when over-scheduled', () => {
+  const s = getPtoSummary({
+    hireDate: '2026-10-01',
+    ptoDates: ['2027-01-05'],
+    asOf: new Date(2026, 11, 30), // day 90 → 5 earned
+  });
+  assert.equal(s.left, 4);
+  const early = getPtoSummary({
+    hireDate: '2026-10-01',
+    ptoDates: ['2026-12-01'],
+    asOf: new Date(2026, 11, 1),
+  });
+  assert.equal(early.left, -1);
 });
 
 test('ptoUsedLabel: the payroll export flag', () => {

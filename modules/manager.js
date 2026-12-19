@@ -13,8 +13,8 @@ import {
   pickOpenInCreatedAtForSweepOut,
   confirmAppDialog,
   fetchAllRows,
-  DEFAULT_PTO_DAYS,
-  getPtoDaysLeft,
+  getPtoSummary,
+  listDatesInclusive,
   ptoUsedLabel,
   parseLocalDate,
   toDateKey,
@@ -332,13 +332,13 @@ export async function loadTimesheets() {
     const startOf3WeeksAgo = startOfWeek - 21 * 24 * 60 * 60 * 1000;
     const startOf4WeeksAgo = startOfWeek - 28 * 24 * 60 * 60 * 1000;
 
-    // PTO days from Jan 1 (for the yearly counter) or the start of the monthly
-    // view, whichever is earlier, through the end of next week (covers the
-    // biweekly cycle). PTO comes from a later migration, so these two queries
-    // may fail on an older database — PTO then simply doesn't show.
-    const yearStart = new Date(new Date().getFullYear(), 0, 1).getTime();
-    const ptoFrom = toDateKey(new Date(Math.min(yearStart, startOf4WeeksAgo)));
-    const [usersRes, logsRes, salesRes, ptoAllowanceRes, ptoDaysRes] = await Promise.all([
+    // PTO from the last year+ (a PTO year starts at most a year ago, on the
+    // hire anniversary or Jan 1) onward, including PTO already scheduled ahead.
+    // PTO comes from later migrations, so these queries may fail on an older
+    // database — PTO then simply doesn't show.
+    const ptoSinceMs = Math.min(startOf4WeeksAgo, Date.now() - 370 * 24 * 60 * 60 * 1000);
+    const ptoFrom = toDateKey(new Date(ptoSinceMs));
+    const [usersRes, logsRes, salesRes, hireRes, ptoDaysRes, ptoAdjRes] = await Promise.all([
       window.supabaseClient
         .from('users')
         .select('id, name, payroll_name, pay_rate, is_salary, tax_status, role, is_approved, avatar'),
@@ -353,8 +353,12 @@ export async function loadTimesheets() {
         .from('sales')
         .select('employee_id, sale_type, item_description, created_at')
         .gte('created_at', new Date(startOf4WeeksAgo).toISOString()),
-      window.supabaseClient.from('users').select('id, pto_days_per_year'),
+      window.supabaseClient.from('users').select('id, hire_date'),
       window.supabaseClient.from('pto_days').select('user_id, pto_date').gte('pto_date', ptoFrom),
+      window.supabaseClient
+        .from('pto_adjustments')
+        .select('user_id, days, created_at')
+        .gte('created_at', new Date(ptoSinceMs).toISOString()),
     ]);
 
     const usersData = usersRes.data;
@@ -410,9 +414,10 @@ export async function loadTimesheets() {
         autoSweepMonth: 0,
         currentStatus: 'OUT',
         lastIn: null,
-        ptoAllowance: DEFAULT_PTO_DAYS,
-        ptoUsedYear: 0,
-        ptoDaysLeft: DEFAULT_PTO_DAYS,
+        hire_date: null,
+        ptoDates: [],
+        ptoAdjustments: [],
+        pto: null, // getPtoSummary() result
         ptoWeekDays: [0, 0, 0, 0, 0, 0, 0],
         ptoLastWeek: 0,
         ptoWeek2: 0,
@@ -422,23 +427,27 @@ export async function loadTimesheets() {
       };
     });
 
-    // --- PTO: yearly allowance, days used this year, and days used per pay week ---
-    if (!ptoAllowanceRes.error && ptoAllowanceRes.data) {
-      ptoAllowanceRes.data.forEach((u) => {
+    // --- PTO: days left in each employee's PTO year, and PTO days per pay week ---
+    if (!hireRes.error && hireRes.data) {
+      hireRes.data.forEach((u) => {
         const emp = state.employeeMap[u.id];
-        if (emp && u.pto_days_per_year != null) emp.ptoAllowance = Number(u.pto_days_per_year);
+        if (emp) emp.hire_date = u.hire_date || null;
+      });
+    }
+    if (!ptoAdjRes.error && ptoAdjRes.data) {
+      ptoAdjRes.data.forEach((a) => {
+        const emp = state.employeeMap[a.user_id];
+        if (emp) emp.ptoAdjustments.push(a);
       });
     }
     if (!ptoDaysRes.error && ptoDaysRes.data) {
       const endOfWeek = startOfWeek + 7 * 24 * 60 * 60 * 1000;
-      const nextYearStart = new Date(new Date().getFullYear() + 1, 0, 1).getTime();
       ptoDaysRes.data.forEach((row) => {
         const emp = state.employeeMap[row.user_id];
         const date = parseLocalDate(row.pto_date);
         if (!emp || !date) return;
+        emp.ptoDates.push(row.pto_date);
         const t = date.getTime();
-        if (t >= yearStart && t < nextYearStart) emp.ptoUsedYear += 1;
-
         if (t >= startOfWeek && t < endOfWeek) emp.ptoWeekDays[(date.getDay() + 4) % 7] += 1;
         else if (t >= startOfLastWeek && t < startOfWeek) emp.ptoLastWeek += 1;
         else if (t >= startOf2WeeksAgo && t < startOfLastWeek) emp.ptoWeek2 += 1;
@@ -448,8 +457,16 @@ export async function loadTimesheets() {
         if (t >= biweeklyW1 && t < biweeklyNextW) emp.ptoBiweekly += 1;
       });
     }
+    // Only show PTO standing when the PTO tables exist.
+    const ptoAvailable = !ptoDaysRes.error;
     Object.values(state.employeeMap).forEach((emp) => {
-      emp.ptoDaysLeft = getPtoDaysLeft(emp.ptoAllowance, emp.ptoUsedYear);
+      emp.pto = ptoAvailable
+        ? getPtoSummary({
+            hireDate: emp.hire_date,
+            ptoDates: emp.ptoDates,
+            adjustments: emp.ptoAdjustments,
+          })
+        : null;
     });
 
     const getCommAmount = (sale) => {
@@ -656,7 +673,7 @@ export async function loadTimesheets() {
             <div class="ts-stat right"><span class="ts-big money">$${estWeeklyPay}${emp.is_salary ? ' <span class="ts-fixed">(Fixed)</span>' : ''}</span><span class="ts-unit">Est. pay</span></div>
           </div>
           <div class="ts-meta"><span>${rateText}</span><span>Comm: <b>$${emp.commThisWeek.toFixed(2)}</b></span><span>Last week <b>${totalLastWeekHrs}</b></span></div>
-          <div class="ts-meta ts-pto"><span>${ptoWeekDays > 0 ? `<b class="pto-used">${ptoUsedLabel(ptoWeekDays)}</b>` : 'No PTO this wk'}</span><span>PTO left <b class="${emp.ptoDaysLeft === 0 ? 'neg' : ''}">${emp.ptoDaysLeft} of ${emp.ptoAllowance} days</b></span></div>
+          <div class="ts-meta ts-pto"><span>${ptoWeekDays > 0 ? `<b class="pto-used">${ptoUsedLabel(ptoWeekDays)}</b>` : 'No PTO this wk'}</span><span>PTO left <b class="${emp.pto && emp.pto.left <= 0 ? 'neg' : ''}">${emp.pto ? `${emp.pto.left} day${emp.pto.left === 1 ? '' : 's'}` : '—'}</b></span></div>
           <button class="btn-primary btn-manage-logs ts-manage" data-id="${emp.id}" data-name="${safeName}">Manage</button>
         `;
         timesheetGrid.appendChild(card);
@@ -695,7 +712,7 @@ export async function loadTimesheets() {
           <td>${w1Hrs}</td><td>${w2Hrs}</td>
           <td style="font-weight:bold;color:var(--primary);">${biweeklyTotal}</td>
           <td>${emp.ptoBiweekly > 0 ? `<b class="pto-used">${ptoUsedLabel(emp.ptoBiweekly)}</b>` : '—'}</td>
-          <td style="${emp.ptoDaysLeft === 0 ? 'color:var(--danger);' : ''}">${emp.ptoDaysLeft} / ${emp.ptoAllowance}</td>
+          <td style="${emp.pto && emp.pto.left <= 0 ? 'color:var(--danger);' : ''}">${emp.pto ? emp.pto.left : '—'}</td>
           <td style="font-weight:bold;color:var(--primary);">$${biweeklyComm.toFixed(2)}</td>
           <td style="font-weight:bold;color:var(--success);">$${biweeklyPay}${emp.is_salary ? ' <span style="font-size:0.7rem;color:var(--text-muted)">(Fixed)</span>' : ''}</td>
           <td><button class="btn-primary btn-manage-logs" data-id="${emp.id}" data-name="${safeName}" style="padding:5px 10px;font-size:0.8rem;cursor:pointer;border-radius:4px;border:none;">Manage</button></td>
@@ -857,9 +874,10 @@ export async function loadTimesheets() {
     }
 
     // Time off requests
+    // select('*') so request_type comes along when the PTO migration is applied.
     const { data: timeoffData, error: timeoffError } = await window.supabaseClient
       .from('time_off_requests')
-      .select('id, user_id, start_date, end_date, reason, status, created_at')
+      .select('*')
       .eq('status', 'Pending');
     const managerTimeoffBody = document.getElementById('manager-timeoff-body');
     const pendingTimeoffSection = document.getElementById('pending-timeoff-section');
@@ -874,6 +892,16 @@ export async function loadTimesheets() {
           const avatarUrl =
             (emp && emp.avatar) ||
             "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23ccc'><path d='M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z'/></svg>";
+          const isPto = req.request_type === 'PTO';
+          const days = listDatesInclusive(req.start_date, req.end_date).length;
+          const left = emp && emp.pto ? emp.pto.left : null;
+          const ptoCell = isPto
+            ? `<b class="pto-used">PTO</b> · ${days} day${days === 1 ? '' : 's'}${
+                left === null
+                  ? ''
+                  : `<div style="font-size:0.75rem;color:${days > left ? 'var(--danger)' : 'var(--text-muted)'};">${left} left</div>`
+              }`
+            : 'Time Off';
           const safeReason = String(req.reason || 'No reason provided')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;');
@@ -884,9 +912,12 @@ export async function loadTimesheets() {
               ${empName}
             </td>
             <td>${req.start_date} to ${req.end_date}</td>
+            <td>${ptoCell}</td>
             <td>${safeReason}</td>
             <td>
-              <button class="btn btn-success btn-sm btn-approve-timeoff" data-id="${req.id}">Approve</button>
+              <button class="btn btn-success btn-sm btn-approve-timeoff" data-id="${req.id}"
+                data-pto-days="${isPto ? days : 0}" data-pto-left="${emp && emp.pto ? emp.pto.left : ''}"
+                data-name="${empName.replace(/"/g, '&quot;')}">Approve</button>
               <button class="btn btn-danger btn-sm btn-deny-timeoff" data-id="${req.id}">Deny</button>
             </td>
           `;
@@ -1534,12 +1565,24 @@ export function init() {
       const { id } = btn.dataset;
       if (!id) return;
       if (btn.classList.contains('btn-approve-timeoff')) {
+        const ptoDays = Number(btn.dataset.ptoDays) || 0;
+        const ptoLeft = btn.dataset.ptoLeft === '' ? null : Number(btn.dataset.ptoLeft);
+        if (ptoDays > 0 && ptoLeft !== null && ptoDays > ptoLeft) {
+          const ok = await confirmAppDialog({
+            title: 'Not Enough PTO',
+            message: `${btn.dataset.name} is asking for ${ptoDays} PTO day${ptoDays === 1 ? '' : 's'} but has ${ptoLeft} left. Approve anyway?`,
+            confirmLabel: 'Approve',
+            tone: 'primary',
+          });
+          if (!ok) return;
+        }
         try {
           await window.supabaseClient
             .from('time_off_requests')
             .update({ status: 'Approved' })
             .eq('id', id);
-          showToast('Time off approved!');
+          // Approving a PTO request records its days as used PTO (database trigger).
+          showToast(ptoDays > 0 ? `PTO approved — ${ptoDays} day${ptoDays === 1 ? '' : 's'}` : 'Time off approved!');
           loadTimesheets();
         } catch (err) {
           showToast('Failed to approve time off.', 'error');
@@ -1866,17 +1909,12 @@ export function init() {
       const roleEl = document.getElementById('edit-employee-role');
       const role = roleEl ? roleEl.value : 'Employee';
       const managerPassword = document.getElementById('edit-employee-password')?.value || '';
-      // Only write the PTO allowance when the manager changed it, so saving other
+      // Only write the start date when the manager changed it, so saving other
       // details on a database without the PTO migration still works normally.
-      const ptoEl = document.getElementById('edit-employee-pto-allowance');
-      const ptoAllowanceRaw = ptoEl ? ptoEl.value.trim() : '';
-      const ptoChanged =
-        !!ptoEl && ptoAllowanceRaw !== '' && ptoAllowanceRaw !== ptoEl.dataset.original;
-      const ptoAllowance = ptoChanged ? Number(ptoAllowanceRaw) : null;
-      if (ptoAllowance !== null && !(Number.isInteger(ptoAllowance) && ptoAllowance >= 0)) {
-        showToast('PTO days per year must be a whole number', 'error');
-        return;
-      }
+      const hireEl = document.getElementById('edit-employee-hire-date');
+      const hireRaw = hireEl ? hireEl.value : '';
+      const hireChanged = !!hireEl && hireRaw !== hireEl.dataset.original;
+      const hireDate = hireRaw || null;
 
       if (!firstName || !lastName || !loginName) {
         showToast('All name fields are required', 'error');
@@ -1901,7 +1939,7 @@ export function init() {
           role: role,
         };
         if (taxStatus !== null) payload.tax_status = taxStatus;
-        if (ptoAllowance !== null) payload.pto_days_per_year = ptoAllowance;
+        if (hireChanged) payload.hire_date = hireDate;
         if (isLeadership) {
           if (managerPassword) payload.password = managerPassword; // set / change dashboard password
           // otherwise keep their existing password
@@ -1913,9 +1951,9 @@ export function init() {
           .from('users')
           .update(payload)
           .eq('id', state.selectedEmployeeForLogs);
-        let ptoSaved = ptoAllowance !== null;
+        let hireSaved = hireChanged;
         if (error) {
-          ptoSaved = false;
+          hireSaved = false;
           // Retry without optional columns
           const { error: retryError } = await window.supabaseClient
             .from('users')
@@ -1936,14 +1974,12 @@ export function init() {
             tax_status: taxStatus,
             role: role,
           });
-          if (ptoSaved) {
-            const e = state.employeeMap[state.selectedEmployeeForLogs];
-            e.ptoAllowance = ptoAllowance;
-            e.ptoDaysLeft = getPtoDaysLeft(ptoAllowance, e.ptoUsedYear);
-          }
+          if (hireSaved) state.employeeMap[state.selectedEmployeeForLogs].hire_date = hireDate;
         }
-        if (ptoSaved) ptoEl.dataset.original = ptoAllowanceRaw;
-        renderPtoCounter(state.employeeMap[state.selectedEmployeeForLogs]);
+        if (hireSaved) {
+          hireEl.dataset.original = hireRaw;
+          loadPtoForCounter(state.selectedEmployeeForLogs);
+        }
         const pwdEl = document.getElementById('edit-employee-password');
         if (pwdEl) pwdEl.value = '';
         toggleEditEmployeePassword();
@@ -1997,7 +2033,7 @@ export function init() {
         return `<tr>
         <td>${escHtml(displayName)}</td>
         <td>${escHtml(e.role || 'Employee')}</td>
-        <td style="${e.ptoDaysLeft === 0 ? 'color:var(--danger);font-weight:bold;' : ''}">${e.ptoDaysLeft ?? DEFAULT_PTO_DAYS} of ${e.ptoAllowance ?? DEFAULT_PTO_DAYS}</td>
+        <td style="${e.pto && e.pto.left <= 0 ? 'color:var(--danger);font-weight:bold;' : ''}">${e.pto ? `${e.pto.left}${e.pto.hasStartDate ? '' : ' <span style="font-size:0.75rem;color:var(--text-muted);">(no start date)</span>'}` : '—'}</td>
         <td><button class="btn-primary btn-edit-emp" data-id="${escHtml(e.id)}" data-name="${escHtml(displayName)}" style="padding:5px 10px;font-size:0.8rem;cursor:pointer;border-radius:4px;border:none;">Edit</button></td>
       </tr>`;
       })
@@ -2321,45 +2357,132 @@ export function init() {
 }
 
 // --- PTO counter (Edit Employee panel) ---
-function renderPtoCounter(emp, dates) {
+const fmtMd = (d) => `${d.getMonth() + 1}/${d.getDate()}/${String(d.getFullYear()).slice(-2)}`;
+
+function renderPtoCounter(summary, ptoDatesThisYear = [], adjustmentsThisYear = []) {
   const leftEl = document.getElementById('edit-employee-pto-left');
-  const usedEl = document.getElementById('edit-employee-pto-used');
-  if (!leftEl || !usedEl) return;
-  const allowance = emp ? emp.ptoAllowance ?? DEFAULT_PTO_DAYS : DEFAULT_PTO_DAYS;
-  const used = emp ? emp.ptoUsedYear || 0 : 0;
-  const left = getPtoDaysLeft(allowance, used);
-  leftEl.textContent = `${left} of ${allowance}`;
-  leftEl.style.color = left === 0 ? 'var(--danger)' : 'var(--primary)';
-  let usedText = `${used} day${used === 1 ? '' : 's'} used in ${new Date().getFullYear()}`;
-  if (used > allowance) usedText += ` — ${used - allowance} over`;
-  if (dates && dates.length) {
+  const detailEl = document.getElementById('edit-employee-pto-used');
+  const wrap = document.getElementById('edit-employee-pto-counter');
+  if (!leftEl || !detailEl) return;
+  if (!summary) {
+    leftEl.textContent = '—';
+    detailEl.textContent = 'PTO tracking is not set up on this database yet.';
+    if (wrap) wrap.dataset.ready = 'false';
+    return;
+  }
+  if (wrap) wrap.dataset.ready = 'true';
+  leftEl.textContent = String(summary.left);
+  leftEl.style.color = summary.left <= 0 ? 'var(--danger)' : 'var(--primary)';
+
+  const lines = [];
+  const plural = (n) => `${n} day${Math.abs(n) === 1 ? '' : 's'}`;
+  const parts = [`${plural(summary.earned)} earned`];
+  if (summary.adjusted) parts.push(`${summary.adjusted > 0 ? '+' : '−'}${plural(Math.abs(summary.adjusted))} by managers`);
+  parts.push(`${plural(summary.used)} used`);
+  lines.push(parts.join(' · '));
+  lines.push(
+    summary.hasStartDate
+      ? `PTO year ${fmtMd(summary.start)} – ${fmtMd(new Date(summary.end.getTime() - 86400000))}`
+      : `No start date — using ${summary.start.getFullYear()} with ${summary.earned} days. Add a start date to earn PTO from hire.`,
+  );
+  if (summary.nextGrant) {
+    lines.push(
+      summary.nextGrant.reset
+        ? `Resets to ${summary.nextGrant.days} days on ${fmtMd(summary.nextGrant.date)}`
+        : `+${summary.nextGrant.days} days on ${fmtMd(summary.nextGrant.date)}`,
+    );
+  }
+  if (ptoDatesThisYear.length) {
     const fmt = (d) => {
       const dt = parseLocalDate(d);
       return dt ? `${dt.getMonth() + 1}/${dt.getDate()}` : d;
     };
-    usedText += `: ${dates.map(fmt).join(', ')}`;
+    lines.push(`Used: ${ptoDatesThisYear.map(fmt).join(', ')}`);
   }
-  usedEl.textContent = usedText;
+  if (adjustmentsThisYear.length) {
+    lines.push(
+      'Adjustments: ' +
+        adjustmentsThisYear
+          .map((a) => {
+            const when = fmtMd(new Date(a.created_at));
+            const n = Number(a.days);
+            return `${n > 0 ? '+' : '−'}${Math.abs(n)} (${when}${a.reason ? `, ${a.reason}` : ''})`;
+          })
+          .join('; '),
+    );
+  }
+  detailEl.innerHTML = lines
+    .map((l) =>
+      `<div>${String(l).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</div>`,
+    )
+    .join('');
 }
 
-async function loadPtoDatesForCounter(userId) {
-  const year = new Date().getFullYear();
-  const { data, error } = await window.supabaseClient
-    .from('pto_days')
-    .select('pto_date')
-    .eq('user_id', userId)
-    .gte('pto_date', `${year}-01-01`)
-    .lte('pto_date', `${year}-12-31`)
-    .order('pto_date', { ascending: true });
+// Fresh PTO standing for one employee (start date, PTO days, adjustments).
+async function loadPtoForCounter(userId) {
+  const since = toDateKey(new Date(Date.now() - 370 * 86400000));
+  const [hireRes, daysRes, adjRes] = await Promise.all([
+    window.supabaseClient.from('users').select('hire_date').eq('id', userId).single(),
+    window.supabaseClient
+      .from('pto_days')
+      .select('pto_date')
+      .eq('user_id', userId)
+      .gte('pto_date', since)
+      .order('pto_date', { ascending: true }),
+    window.supabaseClient
+      .from('pto_adjustments')
+      .select('days, reason, created_at')
+      .eq('user_id', userId)
+      .gte('created_at', new Date(Date.now() - 370 * 86400000).toISOString())
+      .order('created_at', { ascending: true }),
+  ]);
   // The modal may have moved on to another employee while this loaded.
-  if (error || !data || state.selectedEmployeeForLogs !== userId) return;
-  const emp = state.employeeMap[userId];
-  if (emp) {
-    emp.ptoUsedYear = data.length;
-    emp.ptoDaysLeft = getPtoDaysLeft(emp.ptoAllowance, emp.ptoUsedYear);
+  if (state.selectedEmployeeForLogs !== userId) return;
+  if (hireRes.error || daysRes.error || adjRes.error) {
+    renderPtoCounter(null);
+    return;
   }
-  renderPtoCounter(emp, data.map((r) => r.pto_date));
+  const hireDate = hireRes.data ? hireRes.data.hire_date : null;
+  const ptoDates = (daysRes.data || []).map((r) => r.pto_date);
+  const adjustments = adjRes.data || [];
+  const summary = getPtoSummary({ hireDate, ptoDates, adjustments });
+  const emp = state.employeeMap[userId];
+  if (emp) Object.assign(emp, { hire_date: hireDate, ptoDates, ptoAdjustments: adjustments, pto: summary });
+  const inYear = (t) => t >= summary.start.getTime() && t < summary.end.getTime();
+  renderPtoCounter(
+    summary,
+    ptoDates.filter((d) => inYear(parseLocalDate(d).getTime())),
+    adjustments.filter((a) => inYear(new Date(a.created_at).getTime())),
+  );
 }
+
+async function adjustPto(direction) {
+  const userId = state.selectedEmployeeForLogs;
+  if (!userId) return;
+  const amountEl = document.getElementById('edit-employee-pto-adjust-days');
+  const reasonEl = document.getElementById('edit-employee-pto-adjust-reason');
+  const amount = parseInt(amountEl?.value, 10);
+  if (!Number.isInteger(amount) || amount <= 0) {
+    showToast('Enter how many days to add or remove', 'error');
+    return;
+  }
+  const days = direction * amount;
+  const reason = reasonEl?.value.trim() || null;
+  const { error } = await window.supabaseClient.from('pto_adjustments').insert([
+    { user_id: userId, days, reason, adjusted_by: state.currentManager || 'Manager' },
+  ]);
+  if (error) {
+    showToast('Could not save the PTO change.', 'error');
+    return;
+  }
+  showToast(`${days > 0 ? 'Added' : 'Removed'} ${Math.abs(days)} PTO day${Math.abs(days) === 1 ? '' : 's'}`);
+  if (reasonEl) reasonEl.value = '';
+  if (amountEl) amountEl.value = '1';
+  await loadPtoForCounter(userId);
+  loadTimesheets();
+}
+document.getElementById('btn-pto-add')?.addEventListener('click', () => adjustPto(1));
+document.getElementById('btn-pto-remove')?.addEventListener('click', () => adjustPto(-1));
 
 function openFullPhoto(src) {
   const modal = document.getElementById('modal-view-photo');
@@ -2386,13 +2509,13 @@ export async function openManageLogs(userId, userName, options = {}) {
   if (taxEl) taxEl.value = emp ? emp.tax_status || '' : '';
   const roleEl = document.getElementById('edit-employee-role');
   if (roleEl) roleEl.value = emp ? emp.role || 'Employee' : 'Employee';
-  const ptoEl = document.getElementById('edit-employee-pto-allowance');
-  if (ptoEl) {
-    ptoEl.value = String(emp ? emp.ptoAllowance ?? DEFAULT_PTO_DAYS : DEFAULT_PTO_DAYS);
-    ptoEl.dataset.original = ptoEl.value;
+  const hireEl = document.getElementById('edit-employee-hire-date');
+  if (hireEl) {
+    hireEl.value = (emp && emp.hire_date) || '';
+    hireEl.dataset.original = hireEl.value;
   }
-  renderPtoCounter(emp);
-  loadPtoDatesForCounter(userId);
+  renderPtoCounter(emp ? emp.pto : null);
+  loadPtoForCounter(userId);
   const pwdInput = document.getElementById('edit-employee-password');
   if (pwdInput) pwdInput.value = '';
   toggleEditEmployeePassword();
