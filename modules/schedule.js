@@ -16,6 +16,7 @@ import {
   saveFileInApp,
   printPage,
 } from './utils.js';
+import { callServer, fetchDirectory } from './session.js';
 
 function updateCellStyles(input) {
   const val = input.value.trim().toUpperCase();
@@ -107,10 +108,8 @@ function renderEditorRows(tbody, rows) {
 // --- PTO on the schedule ---
 // Look up user ids by (lower-cased) schedule name.
 async function fetchNameToUser() {
-  const { data, error } = await window.supabaseClient.from('users').select('id, name');
-  if (error) throw error;
   const nameToId = {};
-  (data || []).forEach((u) => {
+  (await fetchDirectory()).forEach((u) => {
     if (u.name) nameToId[u.name.trim().toLowerCase()] = u.id;
   });
   return nameToId;
@@ -243,62 +242,44 @@ export async function loadSchedules() {
   if (!scheduleList) return;
 
   try {
-    const [schedulesRes, usersRes, logsRes] = await Promise.all([
+    const [schedulesRes, directory] = await Promise.all([
       window.supabaseClient.from('schedules').select('*'),
-      window.supabaseClient.from('users').select('id, name, role, avatar'),
-      window.supabaseClient
-        .from('time_logs')
-        .select('user_id, action, created_at')
-        // Only the latest punch matters (who's on the clock now).
-        .gte('created_at', new Date(Date.now() - 3 * 86400000).toISOString())
-        .order('created_at', { ascending: true }),
+      fetchDirectory(),
     ]);
 
     if (schedulesRes.error) throw schedulesRes.error;
     const rawData = schedulesRes.data;
 
-    const userStatus = {};
-    if (logsRes.data) {
-      logsRes.data.forEach((log) => {
-        userStatus[log.user_id] = log.action;
-      });
-    }
-
     const employeeInfoByName = {};
-    if (usersRes.data) {
-      usersRes.data.forEach((u) => {
-        const lastAction = userStatus[u.id] || 'OUT';
-        const isClockedIn =
-          lastAction === 'IN' || lastAction === 'END_LUNCH' || lastAction === 'CLOCK_IN';
-        let displayRole;
-        let roleClass;
-        const normRole = (u.role || '').trim().toLowerCase();
+    directory.forEach((u) => {
+      let displayRole;
+      let roleClass;
+      const normRole = (u.role || '').trim().toLowerCase();
 
-        if (normRole === 'site manager') {
-          displayRole = 'Site Manager';
-          roleClass = 'role-site-manager';
-        } else if (normRole === 'assistant site manager' || normRole === 'asst. site manager') {
-          displayRole = 'Asst. Site Manager';
-          roleClass = 'role-asst-site-manager';
-        } else if (normRole === 'supervisor') {
-          displayRole = 'Supervisor';
-          roleClass = 'role-supervisor';
-        } else if (normRole === 'employee') {
-          displayRole = 'Attendant';
-          roleClass = 'role-attendant';
-        } else {
-          displayRole = u.role || 'Attendant';
-          roleClass = 'role-generic';
-        }
+      if (normRole === 'site manager') {
+        displayRole = 'Site Manager';
+        roleClass = 'role-site-manager';
+      } else if (normRole === 'assistant site manager' || normRole === 'asst. site manager') {
+        displayRole = 'Asst. Site Manager';
+        roleClass = 'role-asst-site-manager';
+      } else if (normRole === 'supervisor') {
+        displayRole = 'Supervisor';
+        roleClass = 'role-supervisor';
+      } else if (normRole === 'employee') {
+        displayRole = 'Attendant';
+        roleClass = 'role-attendant';
+      } else {
+        displayRole = u.role || 'Attendant';
+        roleClass = 'role-generic';
+      }
 
-        employeeInfoByName[u.name.trim().toLowerCase()] = {
-          role: displayRole,
-          roleClass: roleClass,
-          isClockedIn: isClockedIn,
-          avatar: u.avatar || null,
-        };
-      });
-    }
+      employeeInfoByName[u.name.trim().toLowerCase()] = {
+        role: displayRole,
+        roleClass: roleClass,
+        isClockedIn: u.is_clocked_in,
+        avatar: u.avatar || null,
+      };
+    });
 
     // Pending schedules are drafts: only visible to a logged-in manager so they
     // can review and edit before publishing. Everyone else sees live schedules.
@@ -806,11 +787,7 @@ export function init() {
       if (postScheduleSection && !postScheduleSection.classList.contains('hidden')) {
         const ticket = startEditorLoad();
         try {
-          const { data: users } = await window.supabaseClient
-            .from('users')
-            .select('name')
-            .eq('is_approved', true)
-            .order('name', { ascending: true });
+          const users = await fetchDirectory();
           if (!isCurrentEditorLoad(ticket)) return;
           renderEditorRows(scheduleEditorBody, rowsForUsers(users, [], ''));
           scheduleHeaderInputs.forEach((inp, idx) => {
@@ -994,18 +971,9 @@ export function init() {
         if (!isDraft && contentChanged) {
           try {
             const employeeNames = rows.map((r) => r.employee);
-            const { data: rpcData, error: rpcErr } = await window.supabaseClient.rpc(
-              'send_schedule_notifications',
-              { employee_names: employeeNames, week_range: weekRange },
-            );
-
-            if (rpcErr) {
-              console.warn('Failed to send schedule notifications via database RPC:', rpcErr);
-            } else {
-              console.log('Schedule push notifications RPC result:', rpcData);
-            }
+            await callServer('staff_notify_schedule', { p_names: employeeNames, p_week: weekRange });
           } catch (pushErr) {
-            console.warn('Failed to invoke schedule notifications RPC:', pushErr);
+            console.warn('Failed to send schedule notifications:', pushErr);
           }
         }
 
@@ -1076,11 +1044,7 @@ export function init() {
             if (scheduleHeaderInputs[idx]) scheduleHeaderInputs[idx].value = h;
           });
           const ticket = startEditorLoad();
-          const { data: currentUsers } = await window.supabaseClient
-            .from('users')
-            .select('name')
-            .eq('is_approved', true)
-            .order('name', { ascending: true });
+          const currentUsers = await fetchDirectory();
           if (!isCurrentEditorLoad(ticket)) return;
           renderEditorRows(scheduleEditorBody, rowsForUsers(currentUsers, parsed.rows));
 
@@ -1129,15 +1093,13 @@ export function init() {
             const parsed = sched ? JSON.parse(sched.content) : null;
             if (parsed) {
               const employeeNames = (parsed.rows || []).map((r) => r.employee);
-              const { error: rpcErr } = await window.supabaseClient.rpc(
-                'send_schedule_notifications',
-                { employee_names: employeeNames, week_range: parsed.weekRange || '' },
-              );
-              if (rpcErr)
-                console.warn('Failed to send schedule notifications via database RPC:', rpcErr);
+              await callServer('staff_notify_schedule', {
+                p_names: employeeNames,
+                p_week: parsed.weekRange || '',
+              });
             }
           } catch (pushErr) {
-            console.warn('Failed to invoke schedule notifications RPC:', pushErr);
+            console.warn('Failed to send schedule notifications:', pushErr);
           }
 
           showToast('Schedule published! Employees have been notified.');
@@ -1182,12 +1144,9 @@ export function init() {
 
         if (swapTargetEmployee) {
           try {
-            const { data: users } = await window.supabaseClient
-              .from('users')
-              .select('name')
-              .eq('is_approved', true);
+            const users = await fetchDirectory();
             swapTargetEmployee.innerHTML = '<option value="">Select a teammate...</option>';
-            (users || []).forEach((u) => {
+            users.forEach((u) => {
               if (u.name !== emp) {
                 const opt = document.createElement('option');
                 opt.value = u.name;
@@ -1230,16 +1189,11 @@ export function init() {
       }
       try {
         // Resolve the chosen teammate's id so the request records who it's with.
-        const { data: targetUser } = await window.supabaseClient
-          .from('users')
-          .select('id')
-          .eq('name', target)
-          .limit(1)
-          .maybeSingle();
+        const targetUser = (await fetchDirectory()).find((u) => u.name === target);
 
         const { error } = await window.supabaseClient.from('shift_swaps').insert([
           {
-            original_user_id: state.currentPortalEmployee?.id,
+            original_user_id: (state.currentPortalEmployee || state.currentUser || state.currentManager)?.id,
             target_user_id: targetUser?.id ?? null,
             shift_date: new Date().toISOString().split('T')[0],
             week_range: modalShiftSwap?.dataset.week || null,
@@ -1331,11 +1285,7 @@ export function init() {
         const tbody = document.getElementById('schedule-editor-body');
         if (!tbody) return;
 
-        const { data: currentUsers } = await window.supabaseClient
-          .from('users')
-          .select('name')
-          .eq('is_approved', true)
-          .order('name', { ascending: true });
+        const currentUsers = await fetchDirectory();
         if (!isCurrentEditorLoad(ticket)) return;
         // A PTO day is a one-off: don't copy it into the new week.
         const rows = (parsed.rows || []).map((r) => ({

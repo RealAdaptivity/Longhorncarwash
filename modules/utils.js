@@ -5,7 +5,6 @@ export const state = {
   managerLoggedIn: false,
   currentManager: null,
   currentManagerRole: null,
-  pending2FAUser: null,
   pendingLoginTarget: 'manager',
   employeeMap: {},
   // Structured payroll rows for the CSV exports (rebuilt by loadTimesheets).

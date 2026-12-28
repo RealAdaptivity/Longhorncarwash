@@ -12,6 +12,7 @@ import {
   closestYearDate,
   escHtml,
 } from './utils.js';
+import { callServer, endSession, loginWithPin } from './session.js';
 
 // --- PTO standing on the employee dashboard ---
 async function loadMyPto(userId) {
@@ -180,11 +181,11 @@ export async function loadEmployeePortal(userId, name) {
       const input = e.target;
       const file = input.files && input.files[0];
       // Whoever's dashboard is open now, not whoever opened it first.
-      const ownerId = state.currentPortalEmployee?.id;
+      const owner = state.currentPortalEmployee;
       // Always clear the input so the same photo can be retaken and any
       // in-memory file reference is released.
       input.value = '';
-      if (!file || !ownerId) return;
+      if (!file || !owner) return;
 
       if (!file.type || !file.type.startsWith('image/')) {
         showToast('Please choose an image.', 'error');
@@ -199,11 +200,7 @@ export async function loadEmployeePortal(userId, name) {
         if (avatarImg) avatarImg.src = base64Avatar;
 
         // Save to DB
-        const { error } = await window.supabaseClient
-          .from('users')
-          .update({ avatar: base64Avatar })
-          .eq('id', ownerId);
-        if (error) throw error;
+        await callServer('staff_set_avatar', { p_avatar: base64Avatar }, owner.token);
         showToast('Profile picture saved successfully!');
 
         // Lock it!
@@ -609,14 +606,9 @@ export function init() {
       }
 
       try {
-        const { data: user, error } = await window.supabaseClient
-          .from('users')
-          .select('id, name, pay_rate, is_salary, tax_status')
-          .eq('name', username)
-          .eq('pin', pin)
-          .single();
-        if (error || !user) {
-          showToast('Invalid Name or PIN', 'error');
+        const { user, error } = await loginWithPin(pin, username);
+        if (error) {
+          showToast(error, 'error');
           return;
         }
 
@@ -638,6 +630,8 @@ export function init() {
 
   if (btnEmployeeLogout) {
     btnEmployeeLogout.addEventListener('click', () => {
+      const token = state.currentPortalEmployee?.token;
+      if (token !== state.currentUser?.token) endSession(token);
       state.currentPortalEmployee = null;
       if (employeeDashboard) employeeDashboard.classList.add('hidden');
       if (employeeAuth) employeeAuth.classList.remove('hidden');

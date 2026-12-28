@@ -23,20 +23,13 @@ import {
   escHtml,
   punchPurgeCutoff,
 } from './utils.js';
+import { callServer, endSession, loginWithPassword } from './session.js';
+import { fetchSettings } from './settings.js';
 
 // Who to record on approvals and corrections. state.currentManager is the whole
 // account record, not a name.
 const managerName = () => state.currentManager?.name || 'Manager';
 
-// Role hierarchy: what each role can access
-const MANAGEMENT_ROLES = [
-  'Admin',
-  'Site Manager',
-  'Assistant Site Manager',
-  'Manager',
-  'Supervisor',
-  'Payroll',
-];
 const ROLE_ACCESS = {
   Admin: {
     payroll: true,
@@ -221,10 +214,12 @@ export function unlockManagerByPin(userData) {
 }
 
 export function logoutManager() {
+  const token = state.currentManager?.token;
+  if (token !== state.currentUser?.token) endSession(token);
+  pendingTwoStep = null;
   state.managerLoggedIn = false;
   state.currentManager = null;
   state.currentManagerRole = null;
-  state.pending2FAUser = null;
 
   resetRolePermissions();
   document.getElementById('post-schedule-section')?.classList.add('hidden');
@@ -238,22 +233,33 @@ export function logoutManager() {
   document.getElementById('modal-create-user')?.classList.add('hidden');
 }
 
-async function attemptManagerLogin(username, password) {
-  const { data: rawData, error } = await window.supabaseClient
-    .from('users')
-    .select('id, name, role, is_approved, two_factor_enabled, two_factor_pin')
-    .eq('name', username)
-    .eq('password', password)
-    .in('role', MANAGEMENT_ROLES)
-    .eq('is_approved', true)
-    .not('password', 'is', null)
-    .limit(1);
-
-  if (error || !rawData || rawData.length === 0) {
-    showToast('Invalid credentials', 'error');
-    return null;
+// One path for the manager, payroll and schedule sign-in forms. If the account
+// has 2-step on, asks for the code first; onSuccess runs once they're in.
+let pendingTwoStep = null;
+async function signInManager(username, password, onSuccess = () => {}) {
+  const finish = (user) => {
+    onSuccess();
+    completeManagerLogin(user);
+    fetchSettings();
+  };
+  const { user, needsCode, error } = await loginWithPassword(username, password);
+  if (error) {
+    showToast(error, 'error');
+  } else if (needsCode) {
+    pendingTwoStep = { username, password, finish };
+    const modal2FA = document.getElementById('modal-2fa-verify');
+    if (modal2FA) {
+      ensureModalTopLevel(modal2FA);
+      modal2FA.classList.remove('hidden');
+    }
+    const pinEl = document.getElementById('verify-2fa-pin');
+    if (pinEl) {
+      pinEl.value = '';
+      pinEl.focus();
+    }
+  } else {
+    finish(user);
   }
-  return rawData[0];
 }
 
 // --- Load Timesheets (main data fetch) ---
@@ -279,7 +285,7 @@ export async function loadTimesheets() {
     const [usersRes, logsRes, salesRes, hireRes, ptoDaysRes, ptoAdjRes] = await Promise.all([
       window.supabaseClient
         .from('users')
-        .select('id, name, payroll_name, pay_rate, is_salary, tax_status, role, is_approved, avatar, pending_pin, pending_password, removed_at'),
+        .select('id, name, payroll_name, pay_rate, is_salary, tax_status, role, is_approved, avatar, has_pending_pin, has_pending_password, removed_at'),
       fetchAllRows(() =>
         window.supabaseClient
           .from('time_logs')
@@ -770,6 +776,8 @@ export async function loadTimesheets() {
       let hasPending = false;
 
       usersData.forEach((u) => {
+        // Payroll can't manage accounts, so the server would refuse these.
+        if (state.currentManagerRole === 'Payroll') return;
         if (u.is_approved === false && !u.removed_at) {
           hasPending = true;
           pendingCount++;
@@ -791,7 +799,7 @@ export async function loadTimesheets() {
           `;
           pendingPinsBody.appendChild(tr);
         }
-        if (u.pending_pin) {
+        if (u.has_pending_pin) {
           hasPending = true;
           pendingCount++;
           const tr = document.createElement('tr');
@@ -804,15 +812,15 @@ export async function loadTimesheets() {
               ${escHtml(u.name)}
             </td>
             <td>PIN Change</td>
-            <td>PIN: ${escHtml(u.pending_pin)}</td>
+            <td>New PIN requested</td>
             <td>
-              <button class="btn btn-success btn-sm btn-approve-pin" data-id="${u.id}" data-val="${escHtml(u.pending_pin)}">Approve</button>
+              <button class="btn btn-success btn-sm btn-approve-pin" data-id="${u.id}">Approve</button>
               <button class="btn btn-danger btn-sm btn-reject-pin" data-id="${u.id}">Reject</button>
             </td>
           `;
           pendingPinsBody.appendChild(tr);
         }
-        if (u.pending_password) {
+        if (u.has_pending_password) {
           hasPending = true;
           pendingCount++;
           const tr = document.createElement('tr');
@@ -827,7 +835,7 @@ export async function loadTimesheets() {
             <td>Password Reset</td>
             <td>New Password requested</td>
             <td>
-              <button class="btn btn-success btn-sm btn-approve-pwd" data-id="${u.id}" data-val="${escHtml(u.pending_password)}">Approve</button>
+              <button class="btn btn-success btn-sm btn-approve-pwd" data-id="${u.id}">Approve</button>
               <button class="btn btn-danger btn-sm btn-reject-pwd" data-id="${u.id}">Reject</button>
             </td>
           `;
@@ -1315,6 +1323,32 @@ async function loadEmployeeLogs({ older = false } = {}) {
   }
 }
 
+// Approve a requested PIN or password. Neither is ever sent to this page.
+async function approveReset(kind, userId) {
+  const what = kind === 'pin' ? 'PIN change' : 'password reset';
+  try {
+    const result = await callServer('staff_approve_reset', { p_kind: kind, p_user_id: userId });
+    if (result === 'in_use') {
+      showToast(
+        'Another employee already uses that PIN. Reject it and ask for a different one.',
+        'error',
+      );
+      return;
+    }
+    showToast(result === 'gone' ? 'That request was already handled.' : `Approved the ${what}.`);
+    loadTimesheets();
+  } catch (err) {
+    showToast(serverMessage(err, `Failed to approve the ${what}.`), 'error');
+  }
+}
+
+// The database explains when someone's role isn't allowed to do something.
+function serverMessage(err, fallback) {
+  return err?.code === '42501' && !/row-level security|permission denied/.test(err.message)
+    ? err.message
+    : fallback;
+}
+
 // --- Module Init ---
 export function init() {
   // Manager login
@@ -1326,35 +1360,14 @@ export function init() {
       if (!username || !password) return;
 
       try {
-        const data = await attemptManagerLogin(username, password);
-        if (!data) return;
-
-        if (data.two_factor_enabled) {
-          state.pending2FAUser = data;
-          const modal2FA = document.getElementById('modal-2fa-verify');
-          const verify2FAPin = document.getElementById('verify-2fa-pin');
-          if (modal2FA) {
-            ensureModalTopLevel(modal2FA);
-            modal2FA.classList.remove('hidden');
+        await signInManager(username, password, () => {
+          // "Remember me" keeps the name only, never the password.
+          if (document.getElementById('manager-remember-me')?.checked) {
+            localStorage.setItem('managerRememberUser', username);
+          } else {
+            localStorage.removeItem('managerRememberUser');
           }
-          if (verify2FAPin) {
-            verify2FAPin.value = '';
-            verify2FAPin.focus();
-          }
-          return;
-        }
-
-        // Save remember-me only after successful auth
-        const rememberMe = document.getElementById('manager-remember-me');
-        if (rememberMe && rememberMe.checked) {
-          localStorage.setItem('managerRememberUser', username);
-          localStorage.setItem('managerRememberPass', password);
-        } else {
-          localStorage.removeItem('managerRememberUser');
-          localStorage.removeItem('managerRememberPass');
-        }
-
-        completeManagerLogin(data);
+        });
       } catch (err) {
         showToast('Error during login. Check your connection.', 'error');
       }
@@ -1369,23 +1382,7 @@ export function init() {
       const password = document.getElementById('payroll-password-input')?.value;
       if (!username || !password) return;
       try {
-        const data = await attemptManagerLogin(username, password);
-        if (!data) return;
-        if (data.two_factor_enabled) {
-          state.pending2FAUser = data;
-          const modal2FA = document.getElementById('modal-2fa-verify');
-          const verify2FAPin = document.getElementById('verify-2fa-pin');
-          if (modal2FA) {
-            ensureModalTopLevel(modal2FA);
-            modal2FA.classList.remove('hidden');
-          }
-          if (verify2FAPin) {
-            verify2FAPin.value = '';
-            verify2FAPin.focus();
-          }
-          return;
-        }
-        completeManagerLogin(data);
+        await signInManager(username, password);
       } catch (err) {
         showToast('Error during login. Check your connection.', 'error');
       }
@@ -1397,33 +1394,35 @@ export function init() {
   const verify2FAPin = document.getElementById('verify-2fa-pin');
   const modal2FAVerify = document.getElementById('modal-2fa-verify');
   if (btnSubmit2FA) {
-    btnSubmit2FA.addEventListener('click', () => {
-      if (!state.pending2FAUser) return;
-      if (verify2FAPin && verify2FAPin.value === state.pending2FAUser.two_factor_pin) {
-        const user = state.pending2FAUser;
-        state.pending2FAUser = null;
+    btnSubmit2FA.addEventListener('click', async () => {
+      if (!pendingTwoStep) return;
+      const { username, password, finish } = pendingTwoStep;
+      try {
+        const code = verify2FAPin?.value || '';
+        const { user, error } = await loginWithPassword(username, password, code);
+        if (!user) {
+          showToast(error || 'Invalid 2-Step PIN', 'error');
+          if (verify2FAPin) verify2FAPin.value = '';
+          return;
+        }
+        pendingTwoStep = null;
         if (modal2FAVerify) modal2FAVerify.classList.add('hidden');
-        completeManagerLogin(user);
-      } else {
-        showToast('Invalid 2-Step PIN', 'error');
-        if (verify2FAPin) verify2FAPin.value = '';
+        finish(user);
+      } catch (err) {
+        showToast('Error during login. Check your connection.', 'error');
       }
     });
   }
 
-  // Restore remember-me on load
-  window.addEventListener('DOMContentLoaded', () => {
-    const savedUser = localStorage.getItem('managerRememberUser');
-    const savedPass = localStorage.getItem('managerRememberPass');
-    const managerUsernameInput = document.getElementById('manager-username-input');
-    const managerPasswordInput = document.getElementById('manager-password-input');
-    const managerRememberMe = document.getElementById('manager-remember-me');
-    if (savedUser && savedPass) {
-      if (managerUsernameInput) managerUsernameInput.value = savedUser;
-      if (managerPasswordInput) managerPasswordInput.value = savedPass;
-      if (managerRememberMe) managerRememberMe.checked = true;
-    }
-  });
+  // Older versions kept the password on this device. Remove it.
+  localStorage.removeItem('managerRememberPass');
+  const rememberedName = localStorage.getItem('managerRememberUser');
+  if (rememberedName) {
+    const nameInput = document.getElementById('manager-username-input');
+    const rememberBox = document.getElementById('manager-remember-me');
+    if (nameInput) nameInput.value = rememberedName;
+    if (rememberBox) rememberBox.checked = true;
+  }
 
   // Schedule page manager login
   const btnScheduleLoginSubmit = document.getElementById('btn-schedule-login-submit');
@@ -1433,39 +1432,12 @@ export function init() {
       const password = document.getElementById('schedule-manager-password')?.value;
       if (!username || !password) return;
       try {
-        const data = await attemptManagerLogin(username, password);
-        if (!data) return;
-
-        // Save remember-me only after successful auth
-        const rememberMe = document.getElementById('manager-remember-me');
-        if (rememberMe && rememberMe.checked) {
-          localStorage.setItem('managerRememberUser', username);
-          localStorage.setItem('managerRememberPass', password);
-        }
-
-        ['schedule-manager-username', 'schedule-manager-password'].forEach((id) => {
-          const el = document.getElementById(id);
-          if (el) el.value = '';
+        await signInManager(username, password, () => {
+          ['schedule-manager-username', 'schedule-manager-password'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+          });
         });
-
-        // Same rules as the other manager logins: 2-step PIN and role access.
-        if (data.two_factor_enabled) {
-          state.pending2FAUser = data;
-          const modal2FA = document.getElementById('modal-2fa-verify');
-          if (modal2FA) {
-            ensureModalTopLevel(modal2FA);
-            modal2FA.classList.remove('hidden');
-          }
-          const pinEl = document.getElementById('verify-2fa-pin');
-          if (pinEl) {
-            pinEl.value = '';
-            pinEl.focus();
-          }
-          return;
-        }
-
-        showToast(`Welcome back, ${data.name}!`);
-        completeManagerLogin(data);
       } catch (err) {
         showToast('Error during login.', 'error');
       }
@@ -1494,33 +1466,11 @@ export function init() {
     pendingPinsBody.addEventListener('click', async (e) => {
       const btn = e.target.closest('button');
       if (!btn) return;
-      const { id, val } = btn.dataset;
+      const { id } = btn.dataset;
       if (!id) return;
 
       if (btn.classList.contains('btn-approve-pin')) {
-        try {
-          // Two people with the same PIN would lock both of them out.
-          const { data: taken, error: takenErr } = await window.supabaseClient
-            .from('users')
-            .select('id')
-            .eq('pin', val)
-            .neq('id', id)
-            .limit(1);
-          if (takenErr) throw takenErr;
-          if (taken && taken.length > 0) {
-            showToast('Another employee already uses that PIN. Reject it and ask for a different one.', 'error');
-            return;
-          }
-          const { error } = await window.supabaseClient
-            .from('users')
-            .update({ pin: val, pending_pin: null })
-            .eq('id', id);
-          if (error) throw error;
-          showToast('PIN change approved');
-          loadTimesheets();
-        } catch (err) {
-          showToast('Failed to approve PIN change.', 'error');
-        }
+        await approveReset('pin', id);
       } else if (btn.classList.contains('btn-reject-pin')) {
         try {
           const { error } = await window.supabaseClient
@@ -1534,17 +1484,7 @@ export function init() {
           showToast('Failed to reject PIN request.', 'error');
         }
       } else if (btn.classList.contains('btn-approve-pwd')) {
-        try {
-          const { error } = await window.supabaseClient
-            .from('users')
-            .update({ password: val, pending_password: null })
-            .eq('id', id);
-          if (error) throw error;
-          showToast('Password reset approved!');
-          loadTimesheets();
-        } catch (err) {
-          showToast('Failed to approve password reset.', 'error');
-        }
+        await approveReset('password', id);
       } else if (btn.classList.contains('btn-reject-pwd')) {
         try {
           const { error } = await window.supabaseClient
@@ -1567,7 +1507,7 @@ export function init() {
           showToast('Account approved!');
           loadTimesheets();
         } catch (err) {
-          showToast('Failed to approve account.', 'error');
+          showToast(serverMessage(err, 'Failed to approve account.'), 'error');
         }
       } else if (btn.classList.contains('btn-reject-account')) {
         try {
@@ -1576,7 +1516,7 @@ export function init() {
           showToast('Account request removed');
           loadTimesheets();
         } catch (err) {
-          showToast('Failed to reject account.', 'error');
+          showToast(serverMessage(err, 'Failed to reject account.'), 'error');
         }
       }
     });
@@ -1768,10 +1708,10 @@ export function init() {
         const targetIds = [orig, target].filter(Boolean);
         if (targetIds.length) {
           try {
-            await window.supabaseClient.rpc('send_targeted_notification', {
-              user_ids: targetIds,
-              title: isApprove ? '✅ Shift Swap Approved' : '❌ Shift Swap Denied',
-              body: isApprove
+            await callServer('staff_notify_users', {
+              p_user_ids: targetIds,
+              p_title: isApprove ? '✅ Shift Swap Approved' : '❌ Shift Swap Denied',
+              p_body: isApprove
                 ? 'Your shift swap request has been approved.'
                 : 'Your shift swap request was denied.',
             });
@@ -1862,7 +1802,7 @@ export function init() {
         state.selectedEmployeeForLogs = null;
         loadTimesheets();
       } catch (err) {
-        showToast('Failed to remove employee. Nothing was changed.', 'error');
+        showToast(serverMessage(err, 'Failed to remove employee. Nothing was changed.'), 'error');
       }
     });
   }
@@ -2047,6 +1987,8 @@ export function init() {
           .update(payload)
           .eq('id', state.selectedEmployeeForLogs);
         let hireSaved = hireChanged;
+        // Not allowed (say, editing someone above your role): saving less won't help.
+        if (error?.code === '42501') throw error;
         if (error) {
           hireSaved = false;
           // Retry without optional columns
@@ -2080,7 +2022,7 @@ export function init() {
         toggleEditEmployeePassword();
         loadTimesheets();
       } catch (err) {
-        showToast('Error updating employee details.', 'error');
+        showToast(serverMessage(err, 'Error updating employee details.'), 'error');
       }
     });
   }
@@ -2241,16 +2183,6 @@ export function init() {
       }
 
       try {
-        const { data: existing } = await window.supabaseClient
-          .from('users')
-          .select('id')
-          .eq('pin', pin)
-          .single();
-        if (existing) {
-          showToast('PIN is already in use.', 'error');
-          return;
-        }
-
         const isSalaryNew = document.getElementById('new-user-is-salary')?.checked || false;
         const { error } = await window.supabaseClient.from('users').insert([
           {
@@ -2263,6 +2195,10 @@ export function init() {
             is_salary: isSalaryNew,
           },
         ]);
+        if (error?.code === '23505') {
+          showToast('PIN is already in use.', 'error');
+          return;
+        }
         if (error) throw error;
 
         showToast(`Account request for ${firstName} ${lastName} submitted for approval.`);
@@ -2281,7 +2217,7 @@ export function init() {
         if (modalCreateUser) modalCreateUser.classList.add('hidden');
         loadTimesheets();
       } catch (err) {
-        showToast('Failed to create user.', 'error');
+        showToast(serverMessage(err, 'Failed to create user.'), 'error');
       }
     });
   }
@@ -2314,21 +2250,21 @@ export function init() {
           return;
         }
         try {
-          const { data: user, error } = await window.supabaseClient
-            .from('users')
-            .select('id')
-            .eq('name', name)
-            .in('role', MANAGEMENT_ROLES)
-            .single();
-          if (error || !user) {
-            showToast('Username not found', 'error');
+          const result = await callServer('staff_request_reset', {
+            p_kind: 'password',
+            p_name: name,
+            p_value: newPwd,
+          });
+          if (result === 'not_found' || result === 'too_many') {
+            showToast(
+              result === 'not_found'
+                ? 'Username not found'
+                : 'Too many requests. Try again in an hour.',
+              'error',
+            );
             return;
           }
-          const { error: reqErr } = await window.supabaseClient
-            .from('users')
-            .update({ pending_password: newPwd })
-            .eq('id', user.id);
-          if (reqErr) throw reqErr;
+          if (result !== 'ok') throw new Error(result);
           showToast('Password reset requested! Another manager must approve it.');
           if (modalForgotPwd) modalForgotPwd.classList.add('hidden');
           if (forgotPwdName) forgotPwdName.value = '';

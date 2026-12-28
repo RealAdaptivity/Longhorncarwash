@@ -1,4 +1,5 @@
 import { state, showToast, confirmAppDialog } from './utils.js';
+import { fetchDirectory } from './session.js';
 
 const checklistsContainer = document.getElementById('checklists-container');
 const siteLogsContainer = document.getElementById('site-logs-container');
@@ -328,13 +329,17 @@ export function showChecklistExecution(list) {
 export async function loadChecklistHistory() {
   if (!checklistHistoryContainer) return;
   try {
-    const { data: completions, error } = await window.supabaseClient
-      .from('checklist_completions')
-      .select('*, checklists (title), users (name)')
-      .order('completed_at', { ascending: false })
-      .limit(20);
+    const [{ data: completions, error }, directory] = await Promise.all([
+      window.supabaseClient
+        .from('checklist_completions')
+        .select('*, checklists (title)')
+        .order('completed_at', { ascending: false })
+        .limit(20),
+      fetchDirectory(),
+    ]);
 
     if (error) throw error;
+    const nameById = Object.fromEntries(directory.map((u) => [u.id, u.name]));
 
     checklistHistoryContainer.innerHTML = '';
     if (completions.length === 0) {
@@ -351,8 +356,8 @@ export async function loadChecklistHistory() {
         minute: '2-digit',
       });
       const title = comp.checklists ? comp.checklists.title : 'Deleted Checklist';
-      const completedBy = comp.users
-        ? comp.users.name
+      const completedBy = nameById[comp.user_id]
+        ? nameById[comp.user_id]
         : comp.closers_names
           ? comp.closers_names.split(',')[0]
           : 'Unknown';

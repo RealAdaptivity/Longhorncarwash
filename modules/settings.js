@@ -1,11 +1,5 @@
 import { state, showToast, saveSettingRobust } from './utils.js';
-
-// Expose a promise that resolves once remote settings have been loaded into
-// state, so punch flows can wait for it instead of racing the initial fetch.
-let resolveSettingsReady;
-state.settingsReady = new Promise((resolve) => {
-  resolveSettingsReady = resolve;
-});
+import { callServer } from './session.js';
 
 // --- Announcement ---
 const announcementInput = document.getElementById('announcement-input');
@@ -179,7 +173,17 @@ async function loadCustomPayrollFormat() {
   }
 }
 
-export async function fetchSettings() {
+// Settings can only be read once signed in, so this runs on page load and again
+// after each sign-in. Punches wait on state.settingsReady so they aren't checked
+// against the built-in defaults; it resolves even if loading fails.
+export function fetchSettings() {
+  state.settingsReady = Promise.all([loadSettings(), loadCustomPayrollFormat()]).catch((e) =>
+    console.error('Failed to load settings:', e),
+  );
+  return state.settingsReady;
+}
+
+async function loadSettings() {
   const db = window.supabaseClient;
 
   try {
@@ -319,19 +323,12 @@ export async function fetchSettings() {
   } catch (e) {
     console.error('Failed to load geofence/anti-buddy settings:', e);
   }
-
-  // Signal that settings are loaded (even on partial failure — punches should
-  // fall back to defaults rather than hang forever waiting on this).
-  resolveSettingsReady();
 }
 
 export function init() {
   // Apply saved theme immediately
   const savedTheme = localStorage.getItem('theme') || 'light';
   applyTheme(savedTheme);
-
-  // Load payroll format
-  loadCustomPayrollFormat();
 
   // Theme buttons
   if (btnThemeDark) {
@@ -364,33 +361,11 @@ export function init() {
         return;
       }
 
-      // Retrieve the logged-in manager's name
-      let senderName = '';
-      if (state.currentUser && state.currentUser.name) {
-        senderName = state.currentUser.name;
-      } else {
-        const saved = localStorage.getItem('lcw_web_user');
-        if (saved) {
-          try {
-            senderName = JSON.parse(saved).name;
-          } catch (e) {}
-        }
-      }
-
-      // Send push notifications in the background (isolated so CORS/network failures don't block the post)
+      // Push notifications are separate, so a failure there doesn't undo the post.
       try {
-        const { data: rpcData, error: rpcErr } = await window.supabaseClient.rpc(
-          'send_push_notification',
-          { message: msg, sender_name: senderName },
-        );
-
-        if (rpcErr) {
-          console.warn('Failed to send push notifications via database RPC:', rpcErr);
-        } else {
-          console.log('Push notification RPC result:', rpcData);
-        }
+        await callServer('staff_notify_everyone', { p_message: msg });
       } catch (pushErr) {
-        console.warn('Failed to invoke push notification RPC:', pushErr);
+        console.warn('Failed to send push notifications:', pushErr);
       }
     });
   }
@@ -591,7 +566,7 @@ export function init() {
         enable2FA.checked = state.currentManager.two_factor_enabled || false;
         if (enable2FA.checked) {
           if (setup2FASection) setup2FASection.classList.remove('hidden');
-          if (setup2FAPin) setup2FAPin.value = state.currentManager.two_factor_pin || '';
+          if (setup2FAPin) setup2FAPin.value = '';
         } else {
           if (setup2FASection) setup2FASection.classList.add('hidden');
           if (setup2FAPin) setup2FAPin.value = '';
@@ -627,13 +602,8 @@ export function init() {
         return;
       }
       try {
-        const { error } = await window.supabaseClient
-          .from('users')
-          .update({ two_factor_enabled: isEnabled, two_factor_pin: isEnabled ? pin : null })
-          .eq('id', state.currentManager.id);
-        if (error) throw error;
+        await callServer('staff_set_2fa', { p_enabled: isEnabled, p_pin: isEnabled ? pin : null });
         state.currentManager.two_factor_enabled = isEnabled;
-        state.currentManager.two_factor_pin = isEnabled ? pin : null;
         showToast('Security settings saved!', 'success');
         if (modalSecurity) modalSecurity.classList.add('hidden');
       } catch (err) {

@@ -18,6 +18,8 @@ import {
   SYSTEM_AUTO_SWEEP_LABEL,
   AUTO_SWEEP_CLEARED_ACTION,
 } from './utils.js';
+import { callServer, endSession, fetchMe, loginWithPin } from './session.js';
+import { fetchSettings } from './settings.js';
 
 // --- Camera (Anti-Buddy Punching) ---
 let cameraStarting = false;
@@ -227,6 +229,7 @@ async function updateClockActions() {
       .order('created_at', { ascending: false })
       .limit(1);
 
+    if (!state.currentUser) return; // signed out while this was loading
     const serverLog = !error && logs && logs.length > 0 ? logs[0] : null;
     if (serverLog) rememberLastPunch(state.currentUser.id, serverLog);
     // Use this device's record when the server can't be reached, or when a punch
@@ -638,6 +641,7 @@ export function resetTimeclockState() {
 }
 
 export function signOut() {
+  endSession(state.currentUser?.token);
   localStorage.removeItem('lcw_web_user');
   if (state.idleTimeout) {
     clearTimeout(state.idleTimeout);
@@ -744,6 +748,9 @@ export async function logTime(action, tips = 0) {
         user_id: state.currentUser.id,
         action,
         created_at: new Date().toISOString(),
+        // Lets this punch upload as this person even if someone else is signed in
+        // by then. Removed before it's sent.
+        token: state.currentUser.token,
       };
       if (location) {
         offlineEntry.punch_lat = location.lat;
@@ -793,6 +800,40 @@ export async function logTime(action, tips = 0) {
 // 'load' and 'online' can both fire; a second sync running alongside the first
 // would upload the same queued punches twice.
 let offlineSyncInProgress = false;
+
+// Uploads each person's punches as that person. Returns the ones that couldn't
+// be sent; they stay on this device.
+async function uploadPunches(punches) {
+  const failed = [];
+  for (const userId of [...new Set(punches.map((p) => p.user_id))]) {
+    const mine = punches.filter((p) => p.user_id === userId);
+    // Their sign-in from when they punched, or since then, or a manager's.
+    const tokens = [
+      ...mine.map((p) => p.token),
+      state.currentUser?.id === userId ? state.currentUser.token : null,
+      state.currentManager?.token,
+    ];
+    const rows = mine.map(({ token: _token, ...row }) => row);
+    let sent = false;
+    for (const token of new Set(tokens.filter(Boolean))) {
+      const { error } = await window.supabaseClient
+        .from('time_logs')
+        .insert(rows)
+        .setHeader('x-staff-token', token);
+      if (!error) {
+        sent = true;
+        break;
+      }
+      console.error('Offline punch upload failed:', error);
+      // Try another sign-in only when this one was refused. After a dropped
+      // connection the punch may have arrived, and sending it again would double it.
+      if (error.code !== '42501') break;
+    }
+    if (!sent) failed.push(...mine);
+  }
+  return failed;
+}
+
 export async function syncOfflineLogs() {
   if (offlineSyncInProgress) return;
   const offlineLogs = JSON.parse(localStorage.getItem('offlineLogs') || '[]');
@@ -801,15 +842,19 @@ export async function syncOfflineLogs() {
   offlineSyncInProgress = true;
   showToast(`Syncing ${offlineLogs.length} offline punches...`);
   try {
-    const { error } = await window.supabaseClient.from('time_logs').insert(offlineLogs);
-    if (error) throw error;
-    // Keep any punch queued while the upload was in flight.
-    const remaining = JSON.parse(localStorage.getItem('offlineLogs') || '[]').slice(
-      offlineLogs.length,
-    );
+    const failed = await uploadPunches(offlineLogs);
+    // Keep what didn't upload, and any punch queued while this was running.
+    const remaining = [...failed, ...queuedPunches().slice(offlineLogs.length)];
     if (remaining.length > 0) localStorage.setItem('offlineLogs', JSON.stringify(remaining));
     else localStorage.removeItem('offlineLogs');
-    showToast('Offline punches synced successfully!');
+    if (failed.length > 0) {
+      showToast(
+        `${failed.length} offline punch${failed.length === 1 ? '' : 'es'} not sent yet. Enter your PIN, or ask a manager to sign in here.`,
+        'error',
+      );
+    } else {
+      showToast('Offline punches synced successfully!');
+    }
     if (state.currentUser && !state.currentUser.is_salary) {
       updateClockActions();
     }
@@ -1043,26 +1088,17 @@ export function init() {
         return;
       }
       try {
-        const { data, error } = await window.supabaseClient
-          .from('users')
-          .select('id, name, role, is_approved, is_salary, pay_rate, tax_status')
-          .eq('pin', state.currentPin)
-          .single();
-
-        if (error || !data) {
-          showToast('Invalid PIN', 'error');
-          setPin('');
-          return;
-        }
-
-        if (!data.is_approved) {
-          showToast('Account not approved. Contact a manager.', 'error');
+        const { user: data, error } = await loginWithPin(state.currentPin);
+        if (error) {
+          showToast(error, 'error');
           setPin('');
           return;
         }
 
         localStorage.setItem('lcw_web_user', JSON.stringify(data));
         showUserSession(data);
+        fetchSettings();
+        syncOfflineLogs();
 
         // Management roles unlock their sections via PIN (no username/password needed)
         if (
@@ -1348,31 +1384,19 @@ export function init() {
           return;
         }
         try {
-          const { data: user, error } = await window.supabaseClient
-            .from('users')
-            .select('id')
-            .eq('name', name)
-            .single();
-          if (error || !user) {
-            showToast('User not found', 'error');
+          const result = await callServer('staff_request_reset', {
+            p_kind: 'pin',
+            p_name: name,
+            p_value: newPin,
+          });
+          if (result === 'not_found' || result === 'too_many') {
+            showToast(
+              result === 'not_found' ? 'User not found' : 'Too many requests. Try again in an hour.',
+              'error',
+            );
             return;
           }
-
-          const { data: existing } = await window.supabaseClient
-            .from('users')
-            .select('id')
-            .eq('pin', newPin)
-            .single();
-          if (existing) {
-            showToast('PIN is already in use', 'error');
-            return;
-          }
-
-          const { error: updateError } = await window.supabaseClient
-            .from('users')
-            .update({ pending_pin: newPin })
-            .eq('id', user.id);
-          if (updateError) throw updateError;
+          if (result !== 'ok') throw new Error(result);
 
           showToast('PIN change requested! Waiting for manager approval.');
           if (modalForgotPin) modalForgotPin.classList.add('hidden');
@@ -1643,32 +1667,42 @@ export function init() {
   // or pay type takes effect. If the server can't be reached, keep the login.
   let lastLoginCheck = 0;
   async function recheckSavedLogin() {
-    const savedId = () => {
+    const savedLogin = () => {
       try {
-        return JSON.parse(localStorage.getItem('lcw_web_user') || 'null')?.id;
+        return JSON.parse(localStorage.getItem('lcw_web_user') || 'null');
       } catch {
         return null;
       }
     };
-    const id = savedId();
-    if (!id || Date.now() - lastLoginCheck < 5 * 60 * 1000) return;
+    if (!navigator.onLine || Date.now() - lastLoginCheck < 5 * 60 * 1000) return;
     lastLoginCheck = Date.now();
     try {
-      const { data, error } = await window.supabaseClient
-        .from('users')
-        .select('id, name, role, is_approved, is_salary, pay_rate, tax_status')
-        .eq('id', id)
-        .limit(1);
-      if (error || !Array.isArray(data)) return;
-      // Someone else signed in (or this person signed out) while we waited.
-      if (savedId() !== id) return;
-      const fresh = data[0];
-      if (!fresh || !fresh.is_approved) {
+      // A manager who signed in with a password has their own sign-in.
+      const managerToken = state.currentManager?.token;
+      if (managerToken && managerToken !== savedLogin()?.token && !(await fetchMe(managerToken))) {
+        if (state.currentManager?.token === managerToken) {
+          const { logoutManager } = await import('./manager.js');
+          logoutManager();
+          showToast('Manager sign-in expired. Please sign in again.', 'warning');
+        }
+      }
+
+      const old = savedLogin();
+      if (!old) return;
+      // Remembered from before sign-ins were checked by the server.
+      if (!old.token) {
         signOut();
-        showToast('You have been signed out. Contact a manager if you need access.', 'warning');
+        showToast('Please enter your PIN again. Sign-in was updated.', 'warning');
         return;
       }
-      const old = JSON.parse(localStorage.getItem('lcw_web_user'));
+      const fresh = await fetchMe(old.token);
+      // Someone else signed in (or this person signed out) while we waited.
+      if (savedLogin()?.token !== old.token) return;
+      if (!fresh) {
+        signOut();
+        showToast('You have been signed out. Enter your PIN to sign in again.', 'warning');
+        return;
+      }
       const changed = ['name', 'role', 'is_salary', 'pay_rate', 'tax_status'].some(
         (k) => old[k] !== fresh[k],
       );
@@ -1679,12 +1713,13 @@ export function init() {
         logoutManager();
         if (fresh.role && fresh.role !== 'Employee') unlockManagerByPin(fresh);
       }
-      if (state.currentPortalEmployee?.id === id) state.currentPortalEmployee = fresh;
+      if (state.currentPortalEmployee?.id === fresh.id) state.currentPortalEmployee = fresh;
       showUserSession(fresh);
     } catch (e) {
       console.error('Could not re-check saved login:', e);
     }
   }
+  setInterval(recheckSavedLogin, 3600000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') recheckSavedLogin();
   });
