@@ -9,6 +9,8 @@ import {
   getPtoPeriod,
   getPtoSummary,
   toDateKey,
+  saveFileInApp,
+  printPage,
 } from './utils.js';
 
 function updateCellStyles(input) {
@@ -720,7 +722,9 @@ window.downloadCalendar = function downloadCalendar(encodedData) {
       /iPad|iPhone|iPod/.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-    if (isIOS) {
+    if (saveFileInApp(content, fileName, 'text/calendar')) {
+      // In the app: share sheet (opens in Calendar, Files, Mail…).
+    } else if (isIOS) {
       window.location.href = `data:text/calendar;base64,${btoa(unescape(encodeURIComponent(content)))}`;
     } else {
       const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
@@ -764,7 +768,7 @@ export function init() {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
-  if (btnPrintSchedule) btnPrintSchedule.addEventListener('click', () => window.print());
+  if (btnPrintSchedule) btnPrintSchedule.addEventListener('click', () => printPage());
 
   if (btnScheduleManagerLogin) {
     btnScheduleManagerLogin.addEventListener('click', () => {

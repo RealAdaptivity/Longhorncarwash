@@ -1,10 +1,57 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { StyleSheet, SafeAreaView, StatusBar, LogBox, View, Text, TouchableOpacity } from 'react-native';
+import { Alert, StyleSheet, SafeAreaView, StatusBar, LogBox, View, Text, TouchableOpacity } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import * as Print from 'expo-print';
 import { registerForPushNotificationsAsync } from './src/lib/notifications';
 import { supabase } from './src/lib/supabase';
 
 LogBox.ignoreAllLogs();
+
+const SITE_URL = 'https://www.timebylonghorncarwash.com/';
+const SITE_HOST = 'www.timebylonghorncarwash.com';
+
+// iOS share-sheet type for each file the website hands over.
+const UTI_BY_MIME: Record<string, string> = {
+  'text/csv': 'public.comma-separated-values-text',
+  'text/calendar': 'com.apple.ical.ics',
+};
+
+// Tells the website it runs inside this app, so downloads and printing go
+// through native code: the app's web view can't save blob/data downloads or
+// run window.print(). Set before the page's own scripts run.
+const NATIVE_FLAGS_SCRIPT = `
+  window.LCW_NATIVE = { saveFile: true, print: true, version: 1 };
+  true;
+`;
+
+function isFromOurSite(url?: string) {
+  try {
+    return !!url && new URL(url).host === SITE_HOST;
+  } catch {
+    return false;
+  }
+}
+
+// Writes a file the page sent (CSV export, calendar file) and opens the share
+// sheet so it can be saved to Files, AirDropped, emailed, etc.
+async function shareFileFromPage(filename: unknown, content: unknown, mimeType: unknown) {
+  const safeName = String(filename || 'export.csv').replace(/[\\/:*?"<>|]/g, '_');
+  const mime = typeof mimeType === 'string' && mimeType ? mimeType : 'text/csv';
+  const file = new File(Paths.cache, safeName);
+  file.create({ overwrite: true });
+  file.write(String(content ?? ''));
+  if (!(await Sharing.isAvailableAsync())) {
+    Alert.alert('Sharing unavailable', 'This device cannot share files.');
+    return;
+  }
+  await Sharing.shareAsync(file.uri, {
+    mimeType: mime,
+    UTI: UTI_BY_MIME[mime.split(';')[0]],
+    dialogTitle: safeName,
+  });
+}
 
 // Bottom safe-area color follows the web app theme so it blends into the
 // bottom nav bar (var(--sidebar-bg)): white in light mode, near-black in dark.
@@ -30,6 +77,23 @@ export default function App() {
       const data = JSON.parse(event.nativeEvent.data);
       if (data.type === 'theme') {
         setBottomColor(data.theme === 'dark' ? BOTTOM_DARK : BOTTOM_LIGHT);
+        return;
+      }
+      // File saving and printing only for pages from our own site.
+      if (data.type === 'save_file' || data.type === 'print') {
+        if (!isFromOurSite(event.nativeEvent.url)) return;
+        try {
+          if (data.type === 'save_file') {
+            await shareFileFromPage(data.filename, data.content, data.mimeType);
+          } else {
+            await Print.printAsync({ html: String(data.html || '') });
+          }
+        } catch (err) {
+          Alert.alert(
+            data.type === 'print' ? 'Could not print' : 'Could not save file',
+            'Please try again.',
+          );
+        }
         return;
       }
       if (data.type === 'sync_user' && data.user && data.user.id) {
@@ -85,9 +149,10 @@ export default function App() {
       <SafeAreaView style={[styles.container, { backgroundColor: bottomColor }]}>
         <WebView
           ref={webViewRef}
-          source={{ uri: 'https://www.timebylonghorncarwash.com/' }}
+          source={{ uri: SITE_URL }}
           style={[styles.webview, { backgroundColor: bottomColor }]}
           geolocationEnabled={true}
+          injectedJavaScriptBeforeContentLoaded={NATIVE_FLAGS_SCRIPT}
           injectedJavaScript={syncScript}
           onMessage={handleMessage}
           allowsBackForwardNavigationGestures={true}
