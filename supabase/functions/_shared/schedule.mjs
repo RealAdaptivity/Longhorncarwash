@@ -203,10 +203,11 @@ export function getChicagoIsoString(dateStr, hour, minute = 0, second = 0, milli
   const timePart = `${pad(hour)}:${pad(minute)}:${pad(second)}.${padMs(millisecond)}`;
   let candidate = new Date(`${dateStr}T${timePart}-05:00`);
   const candDay = candidate.toLocaleDateString('en-CA', { timeZone: TZ });
-  const candHour = parseInt(
+  const candHour = 
+    parseInt(
     candidate.toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', hour12: false }),
     10,
-  );
+  ) % 24; // some browsers say 24 at midnight
   if (candDay === dateStr && candHour === hour) return candidate.toISOString();
   candidate = new Date(`${dateStr}T${timePart}-06:00`);
   return candidate.toISOString();
@@ -222,10 +223,11 @@ export function getStoreCloseHour(dateStr) {
 
 function storeCloseAutoOutIso(logDate) {
   const logDay = logDate.toLocaleDateString('en-CA', { timeZone: TZ });
-  const inHour = parseInt(
+  const inHour = 
+    parseInt(
     logDate.toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', hour12: false }),
     10,
-  );
+  ) % 24; // some browsers say 24 at midnight
   const inMin = parseInt(
     logDate.toLocaleTimeString('en-US', { timeZone: TZ, minute: 'numeric' }),
     10,

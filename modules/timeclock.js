@@ -14,12 +14,16 @@ import {
   isSafeAutoSweepOutInsert,
   getPunchTransitionError,
   getMissedPunchRequestError,
+  findDoubleTapPunchIds,
   SYSTEM_AUTO_SWEEP_LABEL,
   AUTO_SWEEP_CLEARED_ACTION,
 } from './utils.js';
 
 // --- Camera (Anti-Buddy Punching) ---
 let cameraStarting = false;
+// False once stopCamera() runs, so a stream that arrives late (the permission
+// prompt was still open) is closed instead of leaving the camera on.
+let cameraWanted = false;
 
 export function startCamera() {
   const photoVideo = document.getElementById('photo-video');
@@ -33,6 +37,7 @@ export function startCamera() {
     console.error('Camera unavailable in this environment');
     return;
   }
+  cameraWanted = true;
   // Already running or being started: don't open a second stream.
   if (state.cameraStream || cameraStarting) return;
   cameraStarting = true;
@@ -41,6 +46,10 @@ export function startCamera() {
       .getUserMedia({ video: { facingMode: 'user' } })
       .then((stream) => {
         cameraStarting = false;
+        if (!cameraWanted) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         state.cameraStream = stream;
         photoVideo.srcObject = stream;
         if (cameraContainer) cameraContainer.style.display = 'block';
@@ -56,6 +65,7 @@ export function startCamera() {
 }
 
 export function stopCamera() {
+  cameraWanted = false;
   const cameraContainer = document.getElementById('camera-container');
   if (state.cameraStream) {
     state.cameraStream.getTracks().forEach((t) => t.stop());
@@ -144,9 +154,49 @@ export function resetIdleTimeout() {
   if (state.idleTimeout) clearTimeout(state.idleTimeout);
   if (state.currentUser && !state.managerLoggedIn) {
     state.idleTimeout = setTimeout(() => {
+      // A remembered login stays signed in until "Sign out", so going idle only
+      // needs to turn the camera off (it restarts when they punch).
+      if (localStorage.getItem('lcw_web_user')) {
+        stopCamera();
+        return;
+      }
       resetTimeclockState();
       showToast('Session expired due to inactivity', 'warning');
     }, 45000);
+  }
+}
+
+// --- Last known punch (for when the server can't be reached) ---
+function queuedPunches() {
+  try {
+    return JSON.parse(localStorage.getItem('offlineLogs') || '[]');
+  } catch {
+    return [];
+  }
+}
+
+function rememberLastPunch(userId, log) {
+  try {
+    localStorage.setItem(
+      'lcw_last_punch',
+      JSON.stringify({ user_id: userId, action: log.action, created_at: log.created_at }),
+    );
+  } catch {
+    /* storage full or blocked — only affects offline buttons */
+  }
+}
+
+// This person's newest punch known to this device: { action, created_at } | null.
+function lastPunchOnDevice(userId) {
+  const mine = queuedPunches().filter((l) => l.user_id === userId);
+  if (mine.length) return mine[mine.length - 1];
+  try {
+    const saved = JSON.parse(localStorage.getItem('lcw_last_punch') || 'null');
+    // Too old to trust: a forgotten clock-out has been closed out by now.
+    const fresh = saved && Date.now() - new Date(saved.created_at).getTime() < 16 * 3600000;
+    return fresh && saved.user_id === userId ? saved : null;
+  } catch {
+    return null;
   }
 }
 
@@ -177,7 +227,17 @@ async function updateClockActions() {
       .order('created_at', { ascending: false })
       .limit(1);
 
-    const lastAction = !error && logs && logs.length > 0 ? logs[0].action : 'OUT';
+    const serverLog = !error && logs && logs.length > 0 ? logs[0] : null;
+    if (serverLog) rememberLastPunch(state.currentUser.id, serverLog);
+    // Use this device's record when the server can't be reached, or when a punch
+    // made offline is still waiting to sync and is newer.
+    const queued = queuedPunches().some((l) => l.user_id === state.currentUser.id);
+    const deviceLog = error || queued ? lastPunchOnDevice(state.currentUser.id) : null;
+    const lastLog =
+      deviceLog && (!serverLog || new Date(deviceLog.created_at) > new Date(serverLog.created_at))
+        ? deviceLog
+        : serverLog;
+    const lastAction = lastLog ? lastLog.action : 'OUT';
     let statusText = 'Clocked Out';
     let badgeClass = 'status-out';
 
@@ -187,8 +247,8 @@ async function updateClockActions() {
       btnStartLunch.style.display = 'flex';
 
       const timeStr =
-        logs && logs[0]
-          ? new Date(logs[0].created_at).toLocaleTimeString('en-US', {
+        lastLog
+          ? new Date(lastLog.created_at).toLocaleTimeString('en-US', {
               hour: 'numeric',
               minute: '2-digit',
               hour12: true,
@@ -210,6 +270,13 @@ async function updateClockActions() {
       statusText = 'Clocked Out';
       badgeClass = 'status-out';
       if (grid) grid.className = 'clock-action-grid cols-1';
+      if (error && !lastLog) {
+        // Offline with nothing to go on: never hide Clock Out from someone who
+        // may be on the clock.
+        btnClockOut.style.display = 'flex';
+        statusText = 'Offline';
+        if (grid) grid.className = 'clock-action-grid cols-2';
+      }
     }
 
     // Remove any existing status badge
@@ -665,11 +732,12 @@ export async function logTime(action, tips = 0) {
     const location = await checkLocation();
 
     if (!navigator.onLine) {
-      const offlineLogs = JSON.parse(localStorage.getItem('offlineLogs') || '[]');
+      const offlineLogs = queuedPunches();
       // Can't reach the server to confirm the true last punch, but we can still
-      // stop back-to-back duplicates within the offline queue itself.
-      if (offlineLogs.length > 0) {
-        const err = getPunchTransitionError(offlineLogs[offlineLogs.length - 1].action, action);
+      // check against this person's last punch known to this device.
+      const lastPunch = lastPunchOnDevice(state.currentUser.id);
+      if (lastPunch) {
+        const err = getPunchTransitionError(lastPunch.action, action);
         if (err) throw new Error(err);
       }
       const offlineEntry = {
@@ -682,6 +750,7 @@ export async function logTime(action, tips = 0) {
         offlineEntry.punch_lon = location.lon;
         offlineEntry.punch_accuracy = location.accuracy;
       }
+      if (action === 'OUT' && tips > 0) offlineEntry.tips_declared = tips;
       offlineLogs.push(offlineEntry);
       localStorage.setItem('offlineLogs', JSON.stringify(offlineLogs));
       showToast(`Offline: Saved ${action.replace('_', ' ')} locally.`);
@@ -1274,7 +1343,7 @@ export function init() {
       btnSubmitForgot.addEventListener('click', async () => {
         const name = forgotPinName ? forgotPinName.value.trim() : '';
         const newPin = forgotPinNew ? forgotPinNew.value : '';
-        if (!name || newPin.length !== 4) {
+        if (!name || !/^\d{4}$/.test(newPin)) {
           showToast('Enter your name and a 4-digit PIN', 'error');
           return;
         }
@@ -1423,87 +1492,35 @@ export function init() {
         }
       }
 
-      await fixDuplicateInPunches(users);
-      await fixDuplicateOutPunches(users);
+      await removeDoubleTapPunches(users);
       await fixExistingBadAutoSweeps(users, schedules);
     } catch (e) {
       console.error('Sweep failed:', e);
     }
   }
 
-  async function fixDuplicateInPunches(users) {
+  // Remove accidental double-taps from each person's recent punches.
+  async function removeDoubleTapPunches(users) {
     try {
-      const IN_ACTIONS = ['IN', 'CLOCK_IN'];
+      const since = new Date(Date.now() - 3 * 24 * 3600000).toISOString();
       for (const u of users) {
         const { data: logs, error } = await window.supabaseClient
           .from('time_logs')
-          .select('id, action, created_at')
+          .select('id, action, created_at, edited_by_manager')
           .eq('user_id', u.id)
           .in('action', ['IN', 'OUT', 'START_LUNCH', 'END_LUNCH', 'CLOCK_IN', 'CLOCK_OUT'])
+          .gte('created_at', since)
           .order('created_at', { ascending: true })
-          .limit(100);
-
+          .limit(200);
         if (error || !logs || logs.length < 2) continue;
 
-        const toDelete = [];
-        let inStreak = false;
-
-        for (const log of logs) {
-          if (IN_ACTIONS.includes(log.action)) {
-            if (inStreak) {
-              toDelete.push(log.id);
-            } else {
-              inStreak = true;
-            }
-          } else {
-            inStreak = false;
-          }
-        }
-
+        const toDelete = findDoubleTapPunchIds(logs);
         if (toDelete.length > 0) {
           await window.supabaseClient.from('time_logs').delete().in('id', toDelete);
         }
       }
     } catch (e) {
-      console.error('Failed to fix duplicate IN punches:', e);
-    }
-  }
-
-  async function fixDuplicateOutPunches(users) {
-    try {
-      const OUT_ACTIONS = ['OUT', 'CLOCK_OUT'];
-      for (const u of users) {
-        const { data: logs, error } = await window.supabaseClient
-          .from('time_logs')
-          .select('id, action, created_at')
-          .eq('user_id', u.id)
-          .in('action', ['IN', 'OUT', 'START_LUNCH', 'END_LUNCH', 'CLOCK_IN', 'CLOCK_OUT'])
-          .order('created_at', { ascending: true })
-          .limit(100);
-
-        if (error || !logs || logs.length < 2) continue;
-
-        const toDelete = [];
-        let outStreak = false;
-
-        for (const log of logs) {
-          if (OUT_ACTIONS.includes(log.action)) {
-            if (outStreak) {
-              toDelete.push(log.id);
-            } else {
-              outStreak = true;
-            }
-          } else if (log.action === 'IN' || log.action === 'CLOCK_IN') {
-            outStreak = false;
-          }
-        }
-
-        if (toDelete.length > 0) {
-          await window.supabaseClient.from('time_logs').delete().in('id', toDelete);
-        }
-      }
-    } catch (e) {
-      console.error('Failed to fix duplicate OUT punches:', e);
+      console.error('Failed to remove double-tap punches:', e);
     }
   }
 
@@ -1618,6 +1635,57 @@ export function init() {
   initTimesheetSigning();
   initMissedPunchRequest();
 
+  // A remembered login is only a copy of the account as it was at sign-in.
+  // Re-check it so someone removed or unapproved is signed out, and a new role
+  // or pay type takes effect. If the server can't be reached, keep the login.
+  let lastLoginCheck = 0;
+  async function recheckSavedLogin() {
+    const savedId = () => {
+      try {
+        return JSON.parse(localStorage.getItem('lcw_web_user') || 'null')?.id;
+      } catch {
+        return null;
+      }
+    };
+    const id = savedId();
+    if (!id || Date.now() - lastLoginCheck < 5 * 60 * 1000) return;
+    lastLoginCheck = Date.now();
+    try {
+      const { data, error } = await window.supabaseClient
+        .from('users')
+        .select('id, name, role, is_approved, is_salary, pay_rate, tax_status')
+        .eq('id', id)
+        .limit(1);
+      if (error || !Array.isArray(data)) return;
+      // Someone else signed in (or this person signed out) while we waited.
+      if (savedId() !== id) return;
+      const fresh = data[0];
+      if (!fresh || !fresh.is_approved) {
+        signOut();
+        showToast('You have been signed out. Contact a manager if you need access.', 'warning');
+        return;
+      }
+      const old = JSON.parse(localStorage.getItem('lcw_web_user'));
+      const changed = ['name', 'role', 'is_salary', 'pay_rate', 'tax_status'].some(
+        (k) => old[k] !== fresh[k],
+      );
+      if (!changed) return;
+      localStorage.setItem('lcw_web_user', JSON.stringify(fresh));
+      if (old.role !== fresh.role) {
+        const { logoutManager, unlockManagerByPin } = await import('./manager.js');
+        logoutManager();
+        if (fresh.role && fresh.role !== 'Employee') unlockManagerByPin(fresh);
+      }
+      if (state.currentPortalEmployee?.id === id) state.currentPortalEmployee = fresh;
+      showUserSession(fresh);
+    } catch (e) {
+      console.error('Could not re-check saved login:', e);
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') recheckSavedLogin();
+  });
+
   // Auto-restore persistent session on page load
   (async () => {
     const saved = localStorage.getItem('lcw_web_user');
@@ -1630,6 +1698,7 @@ export function init() {
           unlockManagerByPin(userData);
         }
         resetIdleTimeout();
+        recheckSavedLogin();
       } catch {
         localStorage.removeItem('lcw_web_user');
       }

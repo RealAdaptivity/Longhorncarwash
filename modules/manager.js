@@ -20,7 +20,12 @@ import {
   ptoUsedLabel,
   parseLocalDate,
   toDateKey,
+  escHtml,
 } from './utils.js';
+
+// Who to record on approvals and corrections. state.currentManager is the whole
+// account record, not a name.
+const managerName = () => state.currentManager?.name || 'Manager';
 
 // Role hierarchy: what each role can access
 const MANAGEMENT_ROLES = [
@@ -194,6 +199,10 @@ export function completeManagerLogin(data) {
     if (managerUsernameInput) managerUsernameInput.value = '';
     if (managerPasswordInput) managerPasswordInput.value = '';
   }
+  document.getElementById('schedule-manager-auth')?.classList.add('hidden');
+  if (document.getElementById('view-schedule')?.classList.contains('active')) {
+    import('./schedule.js').then(({ loadSchedules }) => loadSchedules());
+  }
   loadTimesheets();
 }
 
@@ -343,7 +352,7 @@ export async function loadTimesheets() {
     const [usersRes, logsRes, salesRes, hireRes, ptoDaysRes, ptoAdjRes] = await Promise.all([
       window.supabaseClient
         .from('users')
-        .select('id, name, payroll_name, pay_rate, is_salary, tax_status, role, is_approved, avatar'),
+        .select('id, name, payroll_name, pay_rate, is_salary, tax_status, role, is_approved, avatar, pending_pin, pending_password'),
       fetchAllRows(() =>
         window.supabaseClient
           .from('time_logs')
@@ -522,13 +531,14 @@ export async function loadTimesheets() {
       });
     }
 
-    // 30-day purge in background
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    // Old-punch purge in background. The monthly report reaches back to the start
+    // of the week 4 weeks ago (up to 35 days), so keep comfortably more than that.
+    const purgeBefore = new Date();
+    purgeBefore.setDate(purgeBefore.getDate() - 45);
     window.supabaseClient
       .from('time_logs')
       .delete()
-      .lt('created_at', thirtyDaysAgo.toISOString())
+      .lt('created_at', purgeBefore.toISOString())
       .then(({ error }) => {
         if (error) console.error('Purge error', error);
       });
@@ -631,7 +641,7 @@ export async function loadTimesheets() {
       const statusColors = { IN: 'var(--success)', LUNCH: 'var(--warning)', OUT: 'var(--danger)' };
       const statusColor = statusColors[emp.currentStatus] || 'var(--danger)';
       const displayName = emp.payroll_name || emp.name;
-      const safeName = displayName.replace(/"/g, '&quot;');
+      const safeName = escHtml(displayName);
 
       const ptoWeekDays = emp.ptoWeekDays.reduce((s, v) => s + v, 0);
       const weeklyPayVal = calculatePayWithOvertime([totalWeekHrsVal], emp.pay_rate);
@@ -664,8 +674,8 @@ export async function loadTimesheets() {
         card.innerHTML = `
           <div class="ts-card-head">
             <div class="ts-who">
-              <img class="avatar-circle" src="${tsAvatar}" alt="" />
-              <span class="ts-name">${displayName}</span>
+              <img class="avatar-circle" src="${escHtml(tsAvatar)}" alt="" />
+              <span class="ts-name">${safeName}</span>
             </div>
             <span class="ts-pill" style="color:${statusColor};border-color:${statusColor};">${emp.currentStatus}</span>
           </div>
@@ -711,7 +721,7 @@ export async function loadTimesheets() {
         trB.dataset.payRate = emp.pay_rate;
         trB.dataset.autoSweepCount = String(emp.autoSweepBiweekly || 0);
         trB.innerHTML = `
-          <td>${displayName}</td>
+          <td>${safeName}</td>
           <td>${w1Hrs}</td><td>${w2Hrs}</td>
           <td style="font-weight:bold;color:var(--primary);">${biweeklyTotal}</td>
           <td>${emp.ptoBiweekly > 0 ? `<b class="pto-used">${ptoUsedLabel(emp.ptoBiweekly)}</b>` : '—'}</td>
@@ -769,7 +779,7 @@ export async function loadTimesheets() {
         trM.dataset.payRate = emp.pay_rate;
         trM.dataset.autoSweepCount = String(emp.autoSweepMonth || 0);
         trM.innerHTML = `
-          <td>${displayName}</td>
+          <td>${safeName}</td>
           <td>${w4h}</td><td>${w3h}</td><td>${w2h}</td><td>${totalLastWeekHrs}</td><td>${totalWeekHrs}</td>
           <td style="font-weight:bold;color:var(--primary);">${monthlyTotal}</td>
           <td>${monthlyPtoDays > 0 ? `<b class="pto-used">${ptoUsedLabel(monthlyPtoDays)}</b>` : '—'}</td>
@@ -818,11 +828,11 @@ export async function loadTimesheets() {
             "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23ccc'><path d='M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z'/></svg>";
           tr.innerHTML = `
             <td style="font-weight: bold; display: flex; align-items: center; justify-content: flex-start; gap: 10px;">
-              <img src="${avatarUrl}" class="avatar-circle" />
-              ${u.name}
+              <img src="${escHtml(avatarUrl)}" class="avatar-circle" />
+              ${escHtml(u.name)}
             </td>
             <td>New Registration</td>
-            <td>Role: ${u.role}</td>
+            <td>Role: ${escHtml(u.role)}</td>
             <td>
               <button class="btn btn-success btn-sm btn-approve-account" data-id="${u.id}">Approve</button>
               <button class="btn btn-danger btn-sm btn-reject-account" data-id="${u.id}">Reject</button>
@@ -839,13 +849,13 @@ export async function loadTimesheets() {
             "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23ccc'><path d='M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z'/></svg>";
           tr.innerHTML = `
             <td style="font-weight: bold; display: flex; align-items: center; justify-content: flex-start; gap: 10px;">
-              <img src="${avatarUrl}" class="avatar-circle" />
-              ${u.name}
+              <img src="${escHtml(avatarUrl)}" class="avatar-circle" />
+              ${escHtml(u.name)}
             </td>
             <td>PIN Change</td>
-            <td>PIN: ${u.pending_pin}</td>
+            <td>PIN: ${escHtml(u.pending_pin)}</td>
             <td>
-              <button class="btn btn-success btn-sm btn-approve-pin" data-id="${u.id}" data-val="${u.pending_pin}">Approve</button>
+              <button class="btn btn-success btn-sm btn-approve-pin" data-id="${u.id}" data-val="${escHtml(u.pending_pin)}">Approve</button>
               <button class="btn btn-danger btn-sm btn-reject-pin" data-id="${u.id}">Reject</button>
             </td>
           `;
@@ -860,13 +870,13 @@ export async function loadTimesheets() {
             "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23ccc'><path d='M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z'/></svg>";
           tr.innerHTML = `
             <td style="font-weight: bold; display: flex; align-items: center; justify-content: flex-start; gap: 10px;">
-              <img src="${avatarUrl}" class="avatar-circle" />
-              ${u.name}
+              <img src="${escHtml(avatarUrl)}" class="avatar-circle" />
+              ${escHtml(u.name)}
             </td>
             <td>Password Reset</td>
             <td>New Password requested</td>
             <td>
-              <button class="btn btn-success btn-sm btn-approve-pwd" data-id="${u.id}" data-val="${u.pending_password}">Approve</button>
+              <button class="btn btn-success btn-sm btn-approve-pwd" data-id="${u.id}" data-val="${escHtml(u.pending_password)}">Approve</button>
               <button class="btn btn-danger btn-sm btn-reject-pwd" data-id="${u.id}">Reject</button>
             </td>
           `;
@@ -904,7 +914,7 @@ export async function loadTimesheets() {
           const noticeDays = ptoNoticeDays(req.start_date, requestedOn);
           const lateNotice = isPto && !ptoNoticeOk(ptoReason, req.start_date, requestedOn);
           const ptoCell = isPto
-            ? `<b class="pto-used">PTO</b>${ptoReason !== 'Planned' ? ` · ${ptoReason}` : ''} · ${days} day${days === 1 ? '' : 's'}${
+            ? `<b class="pto-used">PTO</b>${ptoReason !== 'Planned' ? ` · ${escHtml(ptoReason)}` : ''} · ${days} day${days === 1 ? '' : 's'}${
                 left === null
                   ? ''
                   : `<div style="font-size:0.75rem;color:${days > left ? 'var(--danger)' : 'var(--text-muted)'};">${left} left</div>`
@@ -920,8 +930,8 @@ export async function loadTimesheets() {
           const tr = document.createElement('tr');
           tr.innerHTML = `
             <td style="font-weight: bold; display: flex; align-items: center; justify-content: flex-start; gap: 10px;">
-              <img src="${avatarUrl}" class="avatar-circle" />
-              ${empName}
+              <img src="${escHtml(avatarUrl)}" class="avatar-circle" />
+              ${escHtml(empName)}
             </td>
             <td>${req.start_date} to ${req.end_date}</td>
             <td>${ptoCell}</td>
@@ -930,7 +940,7 @@ export async function loadTimesheets() {
               <button class="btn btn-success btn-sm btn-approve-timeoff" data-id="${req.id}"
                 data-pto-days="${isPto ? days : 0}" data-pto-left="${emp && emp.pto ? emp.pto.left : ''}"
                 data-late-notice="${lateNotice ? Math.max(0, noticeDays) : ''}"
-                data-name="${empName.replace(/"/g, '&quot;')}">Approve</button>
+                data-name="${escHtml(empName)}">Approve</button>
               <button class="btn btn-danger btn-sm btn-deny-timeoff" data-id="${req.id}">Deny</button>
             </td>
           `;
@@ -967,10 +977,10 @@ export async function loadTimesheets() {
           const tr = document.createElement('tr');
           tr.innerHTML = `
             <td style="font-weight: bold; display: flex; align-items: center; justify-content: flex-start; gap: 10px;">
-              <img src="${avatarUrl}" class="avatar-circle" />
-              ${req.employee_name}
+              <img src="${escHtml(avatarUrl)}" class="avatar-circle" />
+              ${escHtml(req.employee_name)}
             </td>
-            <td>${req.shift_start}</td>
+            <td>${escHtml(req.shift_start)}</td>
             <td>${requestedAt}</td>
             <td>
               <button class="btn btn-success btn-sm btn-approve-early" data-id="${req.id}">Approve</button>
@@ -1022,15 +1032,15 @@ export async function loadTimesheets() {
           const tr = document.createElement('tr');
           tr.innerHTML = `
             <td style="font-weight: bold; display: flex; align-items: center; justify-content: flex-start; gap: 10px;">
-              <img src="${avatarUrl}" class="avatar-circle" />
-              ${req.employee_name}
+              <img src="${escHtml(avatarUrl)}" class="avatar-circle" />
+              ${escHtml(req.employee_name)}
             </td>
-            <td>${actionLabels[req.action] || req.action}</td>
+            <td>${escHtml(actionLabels[req.action] || req.action)}</td>
             <td>${punchTime}</td>
             <td style="max-width: 220px;">${reasonText}</td>
             <td>
               <button class="btn btn-success btn-sm btn-approve-missed" data-id="${req.id}"
-                data-user="${req.user_id}" data-action="${req.action}" data-time="${req.punch_at}">Approve</button>
+                data-user="${req.user_id}" data-action="${escHtml(req.action)}" data-time="${req.punch_at}">Approve</button>
               <button class="btn btn-danger btn-sm btn-deny-missed" data-id="${req.id}">Deny</button>
             </td>
           `;
@@ -1068,11 +1078,11 @@ export async function loadTimesheets() {
           const tr = document.createElement('tr');
           tr.innerHTML = `
             <td style="font-weight: bold; display: flex; align-items: center; justify-content: flex-start; gap: 10px;">
-              <img src="${avatarUrl}" class="avatar-circle" />
-              ${origName}
+              <img src="${escHtml(avatarUrl)}" class="avatar-circle" />
+              ${escHtml(origName)}
             </td>
-            <td>${targetName}</td>
-            <td>${req.week_range || '—'}</td>
+            <td>${escHtml(targetName)}</td>
+            <td>${escHtml(req.week_range || '—')}</td>
             <td style="max-width: 220px;">${detailsText}</td>
             <td>
               <button class="btn btn-success btn-sm btn-approve-swap" data-id="${req.id}"
@@ -1154,7 +1164,7 @@ function exportWeeklyCsv() {
   let count = 1;
   rows.forEach((r) => {
     if (r.total === 0 && !r.isSalary && !(r.ptoDays > 0)) return;
-    const estTaxes = calculateEstimatedTaxes(r.estGross, r.taxStatus, r.isSalary, 52);
+    const estTaxes = calculateEstimatedTaxes(r.estGross, r.taxStatus, false, 52);
     const estNet = Math.max(0, r.estGross - estTaxes);
     const cells = [
       formatNameLastFirst(r.name),
@@ -1192,7 +1202,7 @@ function exportBiweeklyCsv(w1Range, w2Range) {
   let count = 1;
   rows.forEach((r) => {
     if (r.total === 0 && !r.isSalary && !(r.ptoDays > 0)) return;
-    const estTaxes = calculateEstimatedTaxes(r.estGross, r.taxStatus, r.isSalary, 26);
+    const estTaxes = calculateEstimatedTaxes(r.estGross, r.taxStatus, false, 26);
     const estNet = Math.max(0, r.estGross - estTaxes);
     const cells = [
       count++,
@@ -1230,7 +1240,7 @@ function exportMonthlyCsv() {
   let count = 1;
   rows.forEach((r) => {
     if (r.total === 0 && !r.isSalary && !(r.ptoDays > 0)) return;
-    const estTaxes = calculateEstimatedTaxes(r.estGross, r.taxStatus, r.isSalary, 12);
+    const estTaxes = calculateEstimatedTaxes(r.estGross, r.taxStatus, false, 12);
     const estNet = Math.max(0, r.estGross - estTaxes);
     const cells = [
       count++,
@@ -1308,7 +1318,7 @@ async function loadEmployeeLogs() {
       };
       const color = colors[log.action] || 'var(--text)';
       const editedBy = log.edited_by_manager
-        ? `<span style="font-size:0.8rem;color:var(--warning);">[Edited] ${log.edited_by_manager}</span>`
+        ? `<span style="font-size:0.8rem;color:var(--warning);">[Edited] ${escHtml(log.edited_by_manager)}</span>`
         : '-';
 
       const tr = document.createElement('tr');
@@ -1365,7 +1375,10 @@ export function init() {
           state.pending2FAUser = data;
           const modal2FA = document.getElementById('modal-2fa-verify');
           const verify2FAPin = document.getElementById('verify-2fa-pin');
-          if (modal2FA) modal2FA.classList.remove('hidden');
+          if (modal2FA) {
+            ensureModalTopLevel(modal2FA);
+            modal2FA.classList.remove('hidden');
+          }
           if (verify2FAPin) {
             verify2FAPin.value = '';
             verify2FAPin.focus();
@@ -1404,7 +1417,10 @@ export function init() {
           state.pending2FAUser = data;
           const modal2FA = document.getElementById('modal-2fa-verify');
           const verify2FAPin = document.getElementById('verify-2fa-pin');
-          if (modal2FA) modal2FA.classList.remove('hidden');
+          if (modal2FA) {
+            ensureModalTopLevel(modal2FA);
+            modal2FA.classList.remove('hidden');
+          }
           if (verify2FAPin) {
             verify2FAPin.value = '';
             verify2FAPin.focus();
@@ -1469,21 +1485,29 @@ export function init() {
           localStorage.setItem('managerRememberPass', password);
         }
 
-        showToast(`Welcome back, ${data.name}!`);
-        state.managerLoggedIn = true;
-        state.currentManager = data;
-        document.getElementById('schedule-manager-auth')?.classList.add('hidden');
-        document.getElementById('schedule-manager-username') &&
-          (document.getElementById('schedule-manager-username').value = '');
-        document.getElementById('schedule-manager-password') &&
-          (document.getElementById('schedule-manager-password').value = '');
-        document.getElementById('btn-schedule-manager-login')?.classList.add('hidden');
-        document.getElementById('btn-show-post-schedule')?.classList.remove('hidden');
-        document.getElementById('manager-auth')?.classList.add('hidden');
-        document.getElementById('manager-dashboard')?.classList.remove('hidden');
+        ['schedule-manager-username', 'schedule-manager-password'].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.value = '';
+        });
 
-        const { loadSchedules } = await import('./schedule.js');
-        loadSchedules();
+        // Same rules as the other manager logins: 2-step PIN and role access.
+        if (data.two_factor_enabled) {
+          state.pending2FAUser = data;
+          const modal2FA = document.getElementById('modal-2fa-verify');
+          if (modal2FA) {
+            ensureModalTopLevel(modal2FA);
+            modal2FA.classList.remove('hidden');
+          }
+          const pinEl = document.getElementById('verify-2fa-pin');
+          if (pinEl) {
+            pinEl.value = '';
+            pinEl.focus();
+          }
+          return;
+        }
+
+        showToast(`Welcome back, ${data.name}!`);
+        completeManagerLogin(data);
       } catch (err) {
         showToast('Error during login.', 'error');
       }
@@ -1517,6 +1541,18 @@ export function init() {
 
       if (btn.classList.contains('btn-approve-pin')) {
         try {
+          // Two people with the same PIN would lock both of them out.
+          const { data: taken, error: takenErr } = await window.supabaseClient
+            .from('users')
+            .select('id')
+            .eq('pin', val)
+            .neq('id', id)
+            .limit(1);
+          if (takenErr) throw takenErr;
+          if (taken && taken.length > 0) {
+            showToast('Another employee already uses that PIN. Reject it and ask for a different one.', 'error');
+            return;
+          }
           const { error } = await window.supabaseClient
             .from('users')
             .update({ pin: val, pending_pin: null })
@@ -1529,7 +1565,11 @@ export function init() {
         }
       } else if (btn.classList.contains('btn-reject-pin')) {
         try {
-          await window.supabaseClient.from('users').update({ pending_pin: null }).eq('id', id);
+          const { error } = await window.supabaseClient
+            .from('users')
+            .update({ pending_pin: null })
+            .eq('id', id);
+          if (error) throw error;
           showToast('PIN request rejected');
           loadTimesheets();
         } catch (err) {
@@ -1537,10 +1577,11 @@ export function init() {
         }
       } else if (btn.classList.contains('btn-approve-pwd')) {
         try {
-          await window.supabaseClient
+          const { error } = await window.supabaseClient
             .from('users')
             .update({ password: val, pending_password: null })
             .eq('id', id);
+          if (error) throw error;
           showToast('Password reset approved!');
           loadTimesheets();
         } catch (err) {
@@ -1548,7 +1589,11 @@ export function init() {
         }
       } else if (btn.classList.contains('btn-reject-pwd')) {
         try {
-          await window.supabaseClient.from('users').update({ pending_password: null }).eq('id', id);
+          const { error } = await window.supabaseClient
+            .from('users')
+            .update({ pending_password: null })
+            .eq('id', id);
+          if (error) throw error;
           showToast('Password reset rejected');
           loadTimesheets();
         } catch (err) {
@@ -1556,7 +1601,11 @@ export function init() {
         }
       } else if (btn.classList.contains('btn-approve-account')) {
         try {
-          await window.supabaseClient.from('users').update({ is_approved: true }).eq('id', id);
+          const { error } = await window.supabaseClient
+            .from('users')
+            .update({ is_approved: true })
+            .eq('id', id);
+          if (error) throw error;
           showToast('Account approved!');
           loadTimesheets();
         } catch (err) {
@@ -1564,7 +1613,8 @@ export function init() {
         }
       } else if (btn.classList.contains('btn-reject-account')) {
         try {
-          await window.supabaseClient.from('users').delete().eq('id', id);
+          const { error } = await window.supabaseClient.from('users').delete().eq('id', id);
+          if (error) throw error;
           showToast('Account request removed');
           loadTimesheets();
         } catch (err) {
@@ -1605,10 +1655,11 @@ export function init() {
           if (!ok) return;
         }
         try {
-          await window.supabaseClient
+          const { error } = await window.supabaseClient
             .from('time_off_requests')
             .update({ status: 'Approved' })
             .eq('id', id);
+          if (error) throw error;
           // Approving a PTO request records its days as used PTO (database trigger).
           showToast(ptoDays > 0 ? `PTO approved — ${ptoDays} day${ptoDays === 1 ? '' : 's'}` : 'Time off approved!');
           loadTimesheets();
@@ -1617,10 +1668,11 @@ export function init() {
         }
       } else if (btn.classList.contains('btn-deny-timeoff')) {
         try {
-          await window.supabaseClient
+          const { error } = await window.supabaseClient
             .from('time_off_requests')
             .update({ status: 'Denied' })
             .eq('id', id);
+          if (error) throw error;
           showToast('Time off denied.');
           loadTimesheets();
         } catch (err) {
@@ -1640,10 +1692,11 @@ export function init() {
       if (!id) return;
       if (btn.classList.contains('btn-approve-early')) {
         try {
-          await window.supabaseClient
+          const { error } = await window.supabaseClient
             .from('early_clockin_approvals')
-            .update({ status: 'approved', approved_by: state.currentManager || 'Manager' })
+            .update({ status: 'approved', approved_by: managerName() })
             .eq('id', id);
+          if (error) throw error;
           showToast('Early clock-in approved!');
           loadTimesheets();
         } catch (err) {
@@ -1651,10 +1704,11 @@ export function init() {
         }
       } else if (btn.classList.contains('btn-deny-early')) {
         try {
-          await window.supabaseClient
+          const { error } = await window.supabaseClient
             .from('early_clockin_approvals')
-            .update({ status: 'denied', approved_by: state.currentManager || 'Manager' })
+            .update({ status: 'denied', approved_by: managerName() })
             .eq('id', id);
+          if (error) throw error;
           showToast('Early clock-in denied.');
           loadTimesheets();
         } catch (err) {
@@ -1672,12 +1726,26 @@ export function init() {
       if (!btn) return;
       const { id, user, action, time } = btn.dataset;
       if (!id) return;
-      const manager = state.currentManager || 'Manager';
+      const manager = managerName();
       if (btn.classList.contains('btn-approve-missed')) {
         btn.disabled = true;
         try {
-          // Insert the punch the employee missed, tagged so it's clearly a
-          // manager-approved correction, then mark the request approved.
+          // Claim the request first, so two managers approving it at the same
+          // time (or a double-tap) can't add the punch twice.
+          const { data: claimed, error: claimErr } = await window.supabaseClient
+            .from('missed_punch_requests')
+            .update({ status: 'approved', reviewed_by: manager })
+            .eq('id', id)
+            .eq('status', 'pending')
+            .select('id');
+          if (claimErr) throw claimErr;
+          if (!claimed || claimed.length === 0) {
+            showToast('This request was already handled.', 'warning');
+            loadTimesheets();
+            return;
+          }
+          // Add the punch the employee missed, tagged so it's clearly a
+          // manager-approved correction.
           const { error: insertErr } = await window.supabaseClient.from('time_logs').insert([
             {
               user_id: user,
@@ -1686,11 +1754,14 @@ export function init() {
               edited_by_manager: `${manager} (missed-punch)`,
             },
           ]);
-          if (insertErr) throw insertErr;
-          await window.supabaseClient
-            .from('missed_punch_requests')
-            .update({ status: 'approved', reviewed_by: manager })
-            .eq('id', id);
+          if (insertErr) {
+            // Put the request back so it isn't lost.
+            await window.supabaseClient
+              .from('missed_punch_requests')
+              .update({ status: 'pending', reviewed_by: null })
+              .eq('id', id);
+            throw insertErr;
+          }
           showToast('Missed punch approved and added.');
           loadTimesheets();
         } catch (err) {
@@ -1699,10 +1770,12 @@ export function init() {
         }
       } else if (btn.classList.contains('btn-deny-missed')) {
         try {
-          await window.supabaseClient
+          const { error } = await window.supabaseClient
             .from('missed_punch_requests')
             .update({ status: 'denied', reviewed_by: manager })
-            .eq('id', id);
+            .eq('id', id)
+            .eq('status', 'pending');
+          if (error) throw error;
           showToast('Missed-punch request denied.');
           loadTimesheets();
         } catch (err) {
@@ -1726,10 +1799,11 @@ export function init() {
 
       btn.disabled = true;
       try {
-        await window.supabaseClient
+        const { error: swapErr } = await window.supabaseClient
           .from('shift_swaps')
           .update({ status: isApprove ? 'Approved' : 'Denied' })
           .eq('id', id);
+        if (swapErr) throw swapErr;
 
         // Notify both employees involved in the swap. Isolated so a
         // CORS/network failure doesn't block the approval itself.
@@ -1788,10 +1862,8 @@ export function init() {
       });
       if (!ok) return;
       try {
-        await window.supabaseClient
-          .from('time_logs')
-          .delete()
-          .eq('user_id', state.selectedEmployeeForLogs);
+        // Their time logs, PTO and requests are removed with them by the
+        // database, all or nothing: if this fails, no punches are lost.
         const { error } = await window.supabaseClient
           .from('users')
           .delete()
@@ -1802,7 +1874,12 @@ export function init() {
         state.selectedEmployeeForLogs = null;
         loadTimesheets();
       } catch (err) {
-        showToast('Failed to delete employee.', 'error');
+        showToast(
+          err.code === '23503'
+            ? 'Not deleted: this employee has shift swaps, checklists or site reports on record. Nothing was removed.'
+            : 'Failed to delete employee. Nothing was removed.',
+          'error',
+        );
       }
     });
   }
@@ -1879,7 +1956,13 @@ export function init() {
       try {
         const { error } = await window.supabaseClient
           .from('time_logs')
-          .update({ action: editPunchAction.value, created_at: localDate.toISOString() })
+          .update({
+            action: editPunchAction.value,
+            created_at: localDate.toISOString(),
+            // Also marks an auto clock-out as corrected, so the hourly check
+            // doesn't move it back to the scheduled time.
+            edited_by_manager: managerName(),
+          })
           .eq('id', state.currentEditingPunchId);
         if (error) throw error;
         showToast('Punch updated successfully!');
@@ -1908,6 +1991,7 @@ export function init() {
             user_id: state.selectedEmployeeForLogs,
             action,
             created_at: new Date(timeVal).toISOString(),
+            edited_by_manager: managerName(),
           },
         ]);
         if (error) throw error;
@@ -2028,13 +2112,6 @@ export function init() {
   const btnCloseEditEmployees = document.getElementById('btn-close-edit-employees');
   const editEmployeesBody = document.getElementById('edit-employees-body');
   const editEmployeesSearch = document.getElementById('edit-employees-search');
-
-  const escHtml = (s) =>
-    String(s ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
 
   function renderEditEmployees(filter = '') {
     if (!editEmployeesBody) return;
@@ -2255,10 +2332,11 @@ export function init() {
             showToast('Username not found', 'error');
             return;
           }
-          await window.supabaseClient
+          const { error: reqErr } = await window.supabaseClient
             .from('users')
             .update({ pending_password: newPwd })
             .eq('id', user.id);
+          if (reqErr) throw reqErr;
           showToast('Password reset requested! Another manager must approve it.');
           if (modalForgotPwd) modalForgotPwd.classList.add('hidden');
           if (forgotPwdName) forgotPwdName.value = '';
@@ -2528,7 +2606,7 @@ async function adjustPto(direction) {
   const days = direction * amount;
   const reason = reasonEl?.value.trim() || null;
   const { error } = await window.supabaseClient.from('pto_adjustments').insert([
-    { user_id: userId, days, reason, adjusted_by: state.currentManager || 'Manager' },
+    { user_id: userId, days, reason, adjusted_by: managerName() },
   ]);
   if (error) {
     showToast('Could not save the PTO change.', 'error');

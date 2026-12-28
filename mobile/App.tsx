@@ -101,6 +101,13 @@ export default function App() {
         const pushToken = pushTokenRef.current;
 
         if (pushToken && syncedUserIdRef.current !== userId) {
+          // This phone now belongs to whoever just signed in, so the previous
+          // person's alerts must stop coming here.
+          await supabase
+            .from('users')
+            .update({ push_token: null })
+            .eq('push_token', pushToken)
+            .neq('id', userId);
           const { error } = await supabase
             .from('users')
             .update({ push_token: pushToken })

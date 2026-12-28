@@ -62,8 +62,10 @@ async function submitSiteLog(type, data) {
     if (error) throw error;
     showToast(`${type} reported successfully!`, 'success');
     loadSiteLogs();
+    return true;
   } catch (e) {
-    showToast('Failed to submit report. (Does "site_logs" table exist?)', 'error');
+    showToast('Failed to submit report. Please try again.', 'error');
+    return false;
   }
 }
 
@@ -497,11 +499,12 @@ export function init() {
         return;
       }
       const photo = await getBase64(maintPhotoInput.files[0]);
-      await submitSiteLog('Maintenance', {
+      const saved = await submitSiteLog('Maintenance', {
         equipment_name: equipment,
         description: desc,
         photo_base64: photo,
       });
+      if (!saved) return; // keep what they typed so they can retry
       modalMaintenance.classList.add('hidden');
       document.getElementById('maint-equipment').value = '';
       document.getElementById('maint-desc').value = '';
@@ -518,11 +521,12 @@ export function init() {
         return;
       }
       const photo = await getBase64(incidentPhotoInput.files[0]);
-      await submitSiteLog('Incident', {
+      const saved = await submitSiteLog('Incident', {
         customer_name: customer,
         description: desc,
         photo_base64: photo,
       });
+      if (!saved) return; // keep what they typed so they can retry
       modalIncident.classList.add('hidden');
       document.getElementById('incident-customer').value = '';
       document.getElementById('incident-desc').value = '';
