@@ -150,7 +150,21 @@ Deno.serve(async (req: Request) => {
           .order('created_at', { ascending: false })
           .limit(10);
         const shift = parseShift(findShiftForUser(scheds ?? [], name, stampDate, TZ));
-        if (shift) {
+        // Only the first clock-in of the day can be late; coming back after
+        // clocking out mid-shift is not.
+        const { data: earlierIns } = await supabase
+          .from('time_logs')
+          .select('created_at')
+          .eq('user_id', user_id)
+          .in('action', CLOCK_IN_ACTIONS)
+          .gte('created_at', new Date(stampDate.getTime() - 24 * 3600000).toISOString())
+          .lt('created_at', stampIso);
+        const chicagoDay = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: TZ });
+        const firstInToday = !(earlierIns ?? []).some(
+          (l: { created_at: string }) =>
+            chicagoDay(new Date(l.created_at)) === chicagoDay(stampDate),
+        );
+        if (shift && firstInToday) {
           const minsLate = chicagoMinutes(stampDate) - shift.s;
           if (minsLate >= LATE_MINUTES && minsLate < 12 * 60) {
             late = true;
