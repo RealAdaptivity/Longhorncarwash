@@ -693,8 +693,8 @@
               style="display: flex; align-items: center; justify-content: flex-start; gap: 8px; margin-bottom: 15px;">
               <input type="checkbox" id="manager-remember-me" style="width: 16px; height: 16px; cursor: pointer;">
               <label for="manager-remember-me"
-                style="font-size: 0.9rem; color: var(--text-muted); cursor: pointer; margin-bottom: 0;">Remember
-                Me</label>
+                style="font-size: 0.9rem; color: var(--text-muted); cursor: pointer; margin-bottom: 0;">Remember my
+                name</label>
             </div>
 
             <button id="btn-manager-login" class="btn-primary"
@@ -1146,7 +1146,7 @@
                 <h3 id="manage-logs-title" style="margin: 0;">Manage Logs</h3>
                 <div style="display: flex; gap: 10px;">
                   <button id="btn-delete-employee" class="btn-danger"
-                    style="padding: 8px 15px; border-radius: 8px; border: none; cursor: pointer;">Delete
+                    style="padding: 8px 15px; border-radius: 8px; border: none; cursor: pointer;">Remove
                     Employee</button>
                   <button id="btn-close-manage" class="btn-ghost"
                     style="border: 1px solid var(--border); border-radius: 8px; cursor: pointer; padding: 8px 15px;">Close</button>
@@ -1302,6 +1302,9 @@
                     <!-- Populated by JS -->
                   </tbody>
                 </table>
+                <button id="btn-older-logs" class="btn-ghost hidden"
+                  style="width: 100%; margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px;">Show
+                  older punches</button>
               </div>
 
             </div>
@@ -1664,7 +1667,7 @@
                 </button>
               </div>
               <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 15px;">Combined hours for the past 4
-                weeks. Data older than 30 days is automatically purged.</p>
+                weeks. Punches are kept for 2 years.</p>
               <div class="table-container">
                 <table class="data-table">
                   <thead>

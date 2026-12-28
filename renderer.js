@@ -1,7 +1,7 @@
 import { state } from './modules/utils.js';
 import { init as initTimeclock, resetTimeclockState, signOut } from './modules/timeclock.js';
 import { init as initManager, logoutManager, loadTimesheets } from './modules/manager.js';
-import { init as initEmployee, loadEmployeePortal } from './modules/employee.js';
+import { init as initEmployee, loadEmployeePortal, loadMySchedule } from './modules/employee.js';
 import { init as initSchedule, loadSchedules } from './modules/schedule.js';
 import { init as initOps, loadOps } from './modules/ops.js';
 import { init as initAnalytics } from './modules/analytics.js';
@@ -95,6 +95,7 @@ export function switchView(view) {
       const employeeDashboard = document.getElementById('employee-dashboard');
       if (employeeAuth) employeeAuth.classList.add('hidden');
       if (employeeDashboard) employeeDashboard.classList.remove('hidden');
+      loadMySchedule();
       loadEmployeePortal(state.currentPortalEmployee.id, state.currentPortalEmployee.name);
     }
   } else if (view === 'timesheet') {

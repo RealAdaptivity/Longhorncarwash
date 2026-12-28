@@ -5,7 +5,6 @@ import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as Print from 'expo-print';
 import { registerForPushNotificationsAsync } from './src/lib/notifications';
-import { supabase } from './src/lib/supabase';
 
 LogBox.ignoreAllLogs();
 
@@ -100,16 +99,21 @@ export default function App() {
         const userId = data.user.id;
         const pushToken = pushTokenRef.current;
 
-        if (pushToken && syncedUserIdRef.current !== userId) {
-          const { error } = await supabase
-            .from('users')
-            .update({ push_token: pushToken })
-            .eq('id', userId);
-
-          if (!error) {
-            syncedUserIdRef.current = userId;
-          }
+        // The page saves it, because only the page is signed in. It answers with
+        // push_token_saved; until then this repeats with every sync_user.
+        if (
+          pushToken &&
+          syncedUserIdRef.current !== userId &&
+          isFromOurSite(event.nativeEvent.url)
+        ) {
+          webViewRef.current?.injectJavaScript(
+            `window.lcwSavePushToken && window.lcwSavePushToken(${JSON.stringify(pushToken)}); true;`,
+          );
         }
+        return;
+      }
+      if (data.type === 'push_token_saved') {
+        syncedUserIdRef.current = data.userId;
       }
     } catch (e) {
       // Ignore parsing errors
@@ -130,7 +134,7 @@ export default function App() {
       setInterval(function() {
         var user = localStorage.getItem('lcw_web_user');
         if (user) {
-          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'sync_user', user: JSON.parse(user) }));
+          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'sync_user', user: { id: JSON.parse(user).id } }));
         }
       }, 3000);
     })();

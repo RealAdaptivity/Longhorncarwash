@@ -5,7 +5,6 @@ export const state = {
   managerLoggedIn: false,
   currentManager: null,
   currentManagerRole: null,
-  pending2FAUser: null,
   pendingLoginTarget: 'manager',
   employeeMap: {},
   // Structured payroll rows for the CSV exports (rebuilt by loadTimesheets).
@@ -78,6 +77,44 @@ export function buildAutoSweepClearedRow(userId, openInCreatedAt) {
     created_at: new Date(inMs + 1000).toISOString(),
     edited_by_manager: 'Manager cleared auto-sweep',
   };
+}
+
+// Two identical punches this close together are a double-tap, not a new shift.
+const DOUBLE_TAP_MS = 2 * 60 * 1000;
+
+/**
+ * Ids of accidental double-tap punches (the later IN of IN+IN, or the later OUT
+ * of OUT+OUT, within two minutes). `logs` must be oldest first. Repeats further
+ * apart are real punches with a missing one between them, so they are kept, as
+ * is anything a manager added or edited.
+ */
+export function findDoubleTapPunchIds(logs) {
+  const kind = (a) =>
+    a === 'IN' || a === 'CLOCK_IN' ? 'IN' : a === 'OUT' || a === 'CLOCK_OUT' ? 'OUT' : a;
+  const ids = [];
+  let kept = null;
+  (logs || []).forEach((log) => {
+    const k = kind(log.action);
+    const byManager = log.edited_by_manager && log.edited_by_manager !== SYSTEM_AUTO_SWEEP_LABEL;
+    const isRepeat =
+      kept &&
+      (k === 'IN' || k === 'OUT') &&
+      kind(kept.action) === k &&
+      new Date(log.created_at).getTime() - new Date(kept.created_at).getTime() <= DOUBLE_TAP_MS;
+    if (isRepeat && !byManager) ids.push(log.id);
+    else kept = log;
+  });
+  return ids;
+}
+
+/** Escape text before placing it in innerHTML or a double-quoted attribute. */
+export function escHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 // Pure validator for a punch transition. Given the employee's last recorded
@@ -365,7 +402,7 @@ export function parseLocalDate(dateStr) {
  * carry no year, so pick the year that puts the day closest to `refDate` —
  * a schedule is always written within a few weeks of the days it covers.
  */
-function closestYearDate(month, day, refDate) {
+export function closestYearDate(month, day, refDate) {
   const ref = refDate.getTime();
   let best = null;
   for (const y of [refDate.getFullYear() - 1, refDate.getFullYear(), refDate.getFullYear() + 1]) {
@@ -538,6 +575,33 @@ export function ptoNoticeDays(startDate, requestedOn = new Date()) {
 export function ptoNoticeOk(reason, startDate, requestedOn = new Date()) {
   if (reason === 'Sick Day' || reason === 'Rain Day') return true;
   return ptoNoticeDays(startDate, requestedOn) >= PTO_NOTICE_DAYS;
+}
+
+/**
+ * Employees this schedule has working on a day they have approved time off.
+ * Only the actual dates count: OFF, OC, PTO and blank cells aren't conflicts,
+ * and neither is time off in some other week.
+ * `timeoffs` rows: { user_id, start_date, end_date }.
+ */
+export function findTimeOffConflicts(content, timeoffs, nameToId, refDate = new Date()) {
+  const dates = getScheduleColumnDates(content, refDate);
+  const names = [];
+  ((content && content.rows) || []).forEach((row) => {
+    const userId = nameToId[String(row.employee || '').trim().toLowerCase()];
+    if (!userId) return;
+    const clash = (row.shifts || []).some((cell, i) => {
+      const val = String(cell ?? '').trim().toUpperCase();
+      if (!dates[i] || !val || ['-', 'OFF', 'OC', PTO_CELL].includes(val)) return false;
+      return (timeoffs || []).some(
+        (t) =>
+          t.user_id === userId &&
+          dates[i] >= String(t.start_date).slice(0, 10) &&
+          dates[i] <= String(t.end_date).slice(0, 10),
+      );
+    });
+    if (clash) names.push(row.employee);
+  });
+  return names;
 }
 
 /** Every 'YYYY-MM-DD' from start to end inclusive ([] if out of order). */
@@ -784,10 +848,11 @@ export function getChicagoIsoString(dateStr, hour, minute = 0, second = 0, milli
 
   let candidate = new Date(`${dateStr}T${timePart}-05:00`);
   const candDay = candidate.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
-  const candHour = parseInt(
+  const candHour = 
+    parseInt(
     candidate.toLocaleTimeString('en-US', { timeZone: 'America/Chicago', hour: 'numeric', hour12: false }),
     10,
-  );
+  ) % 24; // some browsers say 24 at midnight
   if (candDay === dateStr && candHour === hour) {
     return candidate.toISOString();
   }
@@ -865,10 +930,11 @@ export function findShiftForUser(schedules, employeeName, logDate, timeZone = 'A
 function storeCloseAutoOutIso(logDate) {
   const TZ = 'America/Chicago';
   const logDay = logDate.toLocaleDateString('en-CA', { timeZone: TZ });
-  const inHour = parseInt(
+  const inHour = 
+    parseInt(
     logDate.toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', hour12: false }),
     10,
-  );
+  ) % 24; // some browsers say 24 at midnight
   const inMin = parseInt(
     logDate.toLocaleTimeString('en-US', { timeZone: TZ, minute: 'numeric' }),
     10,
@@ -989,6 +1055,27 @@ export function pickOpenInCreatedAtForSweepOut(inLogs, deletedOutCreatedAt) {
     }
   }
   return best;
+}
+
+/** Payroll records (punches) are kept this long. */
+export const PUNCH_RETENTION_YEARS = 2;
+
+/**
+ * Punches before this moment may be deleted. Uses the earlier of this device's
+ * clock and the newest punch on record, so a device with its date set wrong
+ * can't delete records early. Null when there are no punches to go by.
+ */
+export function punchPurgeCutoff(newestPunchAt, now = Date.now()) {
+  const newest = new Date(newestPunchAt ?? NaN).getTime();
+  if (!Number.isFinite(newest)) return null;
+  const cutoff = new Date(Math.min(newest, now));
+  cutoff.setFullYear(cutoff.getFullYear() - PUNCH_RETENTION_YEARS);
+  return cutoff;
+}
+
+/** Supervisors can view schedules but not post, edit, publish or delete them. */
+export function canEditSchedules() {
+  return state.managerLoggedIn && state.currentManagerRole !== 'Supervisor';
 }
 
 // --- Paged fetch ---

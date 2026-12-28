@@ -1,7 +1,10 @@
 # Auth Redesign Plan
 
-Status: **proposed** — no database or client changes have been applied. This
-document is the plan; each phase ships separately behind review.
+> **Status:** built, with the database checking sign-ins and issuing its own
+> tokens instead of the JWT approach below. See
+> `supabase/migrations/20261229_staff_sessions.sql` (applied), `modules/session.js`,
+> and `supabase/after-deploy/lock_database.sql` (run once the site is live).
+
 
 ## Background — the current model
 

@@ -1,4 +1,5 @@
 import { state, showToast, confirmAppDialog } from './utils.js';
+import { fetchDirectory } from './session.js';
 
 const checklistsContainer = document.getElementById('checklists-container');
 const siteLogsContainer = document.getElementById('site-logs-container');
@@ -62,8 +63,10 @@ async function submitSiteLog(type, data) {
     if (error) throw error;
     showToast(`${type} reported successfully!`, 'success');
     loadSiteLogs();
+    return true;
   } catch (e) {
-    showToast('Failed to submit report. (Does "site_logs" table exist?)', 'error');
+    showToast('Failed to submit report. Please try again.', 'error');
+    return false;
   }
 }
 
@@ -326,13 +329,17 @@ export function showChecklistExecution(list) {
 export async function loadChecklistHistory() {
   if (!checklistHistoryContainer) return;
   try {
-    const { data: completions, error } = await window.supabaseClient
-      .from('checklist_completions')
-      .select('*, checklists (title), users (name)')
-      .order('completed_at', { ascending: false })
-      .limit(20);
+    const [{ data: completions, error }, directory] = await Promise.all([
+      window.supabaseClient
+        .from('checklist_completions')
+        .select('*, checklists (title)')
+        .order('completed_at', { ascending: false })
+        .limit(20),
+      fetchDirectory(),
+    ]);
 
     if (error) throw error;
+    const nameById = Object.fromEntries(directory.map((u) => [u.id, u.name]));
 
     checklistHistoryContainer.innerHTML = '';
     if (completions.length === 0) {
@@ -349,8 +356,8 @@ export async function loadChecklistHistory() {
         minute: '2-digit',
       });
       const title = comp.checklists ? comp.checklists.title : 'Deleted Checklist';
-      const completedBy = comp.users
-        ? comp.users.name
+      const completedBy = nameById[comp.user_id]
+        ? nameById[comp.user_id]
         : comp.closers_names
           ? comp.closers_names.split(',')[0]
           : 'Unknown';
@@ -497,11 +504,12 @@ export function init() {
         return;
       }
       const photo = await getBase64(maintPhotoInput.files[0]);
-      await submitSiteLog('Maintenance', {
+      const saved = await submitSiteLog('Maintenance', {
         equipment_name: equipment,
         description: desc,
         photo_base64: photo,
       });
+      if (!saved) return; // keep what they typed so they can retry
       modalMaintenance.classList.add('hidden');
       document.getElementById('maint-equipment').value = '';
       document.getElementById('maint-desc').value = '';
@@ -518,11 +526,12 @@ export function init() {
         return;
       }
       const photo = await getBase64(incidentPhotoInput.files[0]);
-      await submitSiteLog('Incident', {
+      const saved = await submitSiteLog('Incident', {
         customer_name: customer,
         description: desc,
         photo_base64: photo,
       });
+      if (!saved) return; // keep what they typed so they can retry
       modalIncident.classList.add('hidden');
       document.getElementById('incident-customer').value = '';
       document.getElementById('incident-desc').value = '';

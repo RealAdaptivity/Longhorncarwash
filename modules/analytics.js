@@ -19,7 +19,8 @@ export function initCharts() {
 
   if (state.laborHoursChart) state.laborHoursChart.destroy();
 
-  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  // weekMs is stored in pay-week order, which starts on Wednesday.
+  const days = ['Wed', 'Thu', 'Fri', 'Sat', 'Sun', 'Mon', 'Tue'];
   const dailyTotals = [0, 0, 0, 0, 0, 0, 0];
 
   Object.values(state.employeeMap).forEach((emp) => {

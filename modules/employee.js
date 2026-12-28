@@ -9,7 +9,10 @@ import {
   toDateKey,
   ptoEarliestPlannedStart,
   ptoNoticeOk,
+  closestYearDate,
+  escHtml,
 } from './utils.js';
+import { callServer, endSession, loginWithPin } from './session.js';
 
 // --- PTO standing on the employee dashboard ---
 async function loadMyPto(userId) {
@@ -146,6 +149,12 @@ export async function loadEmployeePortal(userId, name) {
     const subText = document.getElementById('employee-portal-welcome-sub');
     const fileInput = document.getElementById('avatar-upload-input');
 
+    // Go back to the blank picture first, so the last person's photo never shows.
+    if (avatarImg) {
+      if (!avatarImg.dataset.blank) avatarImg.dataset.blank = avatarImg.src;
+      else avatarImg.src = avatarImg.dataset.blank;
+    }
+
     if (uData && uData.avatar && avatarImg) {
       avatarImg.src = uData.avatar;
       // Lock it!
@@ -171,10 +180,12 @@ export async function loadEmployeePortal(userId, name) {
     avatarInput.addEventListener('change', async (e) => {
       const input = e.target;
       const file = input.files && input.files[0];
+      // Whoever's dashboard is open now, not whoever opened it first.
+      const owner = state.currentPortalEmployee;
       // Always clear the input so the same photo can be retaken and any
       // in-memory file reference is released.
       input.value = '';
-      if (!file) return;
+      if (!file || !owner) return;
 
       if (!file.type || !file.type.startsWith('image/')) {
         showToast('Please choose an image.', 'error');
@@ -189,11 +200,7 @@ export async function loadEmployeePortal(userId, name) {
         if (avatarImg) avatarImg.src = base64Avatar;
 
         // Save to DB
-        const { error } = await window.supabaseClient
-          .from('users')
-          .update({ avatar: base64Avatar })
-          .eq('id', userId);
-        if (error) throw error;
+        await callServer('staff_set_avatar', { p_avatar: base64Avatar }, owner.token);
         showToast('Profile picture saved successfully!');
 
         // Lock it!
@@ -215,15 +222,17 @@ export async function loadEmployeePortal(userId, name) {
   }
 
   try {
+    const startOfWeek = getStartOfWeek().getTime();
+    const startOfLastWeek = startOfWeek - 7 * 86400000;
     const { data: logsData, error } = await window.supabaseClient
       .from('time_logs')
       .select('id, user_id, action, created_at')
       .eq('user_id', userId)
+      // Covers last week and the biweekly period; punches go back 2 years.
+      .gte('created_at', new Date(startOfWeek - 21 * 86400000).toISOString())
       .order('created_at', { ascending: true });
     if (error) throw error;
 
-    const startOfWeek = getStartOfWeek().getTime();
-    const startOfLastWeek = startOfWeek - 7 * 86400000;
 
     let currentStatus = 'OUT',
       lastIn = null,
@@ -333,7 +342,7 @@ export async function loadEmployeePortal(userId, name) {
     const regPay = regHrs * payRate;
     const otPay = otHrs * payRate * 1.5;
     const estPay = isSalary ? payRate : regPay + otPay;
-    const estTaxes = calculateEstimatedTaxes(estPay, taxStatus, isSalary, 26);
+    const estTaxes = calculateEstimatedTaxes(estPay, taxStatus, false, 26);
     const netPay = Math.max(0, estPay - estTaxes);
 
     const empEstPay = document.getElementById('emp-est-pay');
@@ -450,7 +459,7 @@ export async function loadEmployeePortal(userId, name) {
               const div = document.createElement('div');
               div.style.cssText =
                 'background:var(--surface);padding:15px;border-radius:10px;border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;cursor:pointer;transition:transform 0.2s;';
-              div.innerHTML = `<div style="text-align:left;"><strong style="color:var(--primary);display:block;">${list.title}</strong><span style="font-size:0.8rem;color:var(--text-muted);">${list.description || 'No description'}</span></div><button class="btn-primary" style="padding:5px 15px;font-size:0.8rem;border-radius:6px;border:none;">Start</button>`;
+              div.innerHTML = `<div style="text-align:left;"><strong style="color:var(--primary);display:block;">${escHtml(list.title)}</strong><span style="font-size:0.8rem;color:var(--text-muted);">${escHtml(list.description || 'No description')}</span></div><button class="btn-primary" style="padding:5px 15px;font-size:0.8rem;border-radius:6px;border:none;">Start</button>`;
               div.onmouseover = () => {
                 div.style.transform = 'translateY(-2px)';
               };
@@ -501,21 +510,18 @@ export async function loadMySchedule() {
       if (!weekRange) return null;
       const parts = weekRange.split('-').map((p) => p.trim());
       if (parts.length < 2) return null;
-      const year = new Date().getFullYear();
 
+      // Week ranges carry no year ("12/30 - 1/5"), so use the closest one.
       function parsePart(str) {
-        if (str.includes('/')) {
-          const [m, d] = str.split('/').map(Number);
-          if (!isNaN(m) && !isNaN(d)) return new Date(year, m - 1, d);
-        }
-        const p = new Date(`${str}, ${year}`);
+        const m = str.match(/(\d{1,2})\/(\d{1,2})/);
+        if (m) return closestYearDate(Number(m[1]), Number(m[2]), now);
+        const p = new Date(`${str}, ${now.getFullYear()}`);
         return isNaN(p.getTime()) ? null : p;
       }
 
       const start = parsePart(parts[0]);
       const end = parsePart(parts[1]);
       if (!start || !end) return null;
-      if (end.getMonth() < start.getMonth()) end.setFullYear(year + 1);
       start.setHours(0, 0, 0, 0);
       end.setHours(23, 59, 59, 999);
       return { startDate: start, endDate: end };
@@ -541,7 +547,11 @@ export async function loadMySchedule() {
       newScheduleAlert.classList.toggle('hidden', lastSeenId === latestSchedule.id);
 
     const parsed = JSON.parse(matchedSchedule.content);
-    const myRow = parsed.rows.find((r) => r.employee === state.currentPortalEmployee.name);
+    const myRow = parsed.rows.find(
+      (r) =>
+        (r.employee || '').trim().toLowerCase() ===
+        state.currentPortalEmployee.name.trim().toLowerCase(),
+    );
 
     if (!myRow) {
       if (empScheduleSection) empScheduleSection.classList.add('hidden');
@@ -559,7 +569,7 @@ export async function loadMySchedule() {
         const div = document.createElement('div');
         div.style.cssText =
           'background:var(--bg);padding:10px;border-radius:8px;border:1px solid var(--border);';
-        div.innerHTML = `<div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:5px;">${dayName}</div><div style="font-weight:700;font-size:0.9rem;">${shift}</div>`;
+        div.innerHTML = `<div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:5px;">${escHtml(dayName)}</div><div style="font-weight:700;font-size:0.9rem;">${escHtml(shift)}</div>`;
         empScheduleContainer.appendChild(div);
       });
     }
@@ -596,14 +606,9 @@ export function init() {
       }
 
       try {
-        const { data: user, error } = await window.supabaseClient
-          .from('users')
-          .select('id, name, pay_rate, is_salary, tax_status')
-          .eq('name', username)
-          .eq('pin', pin)
-          .single();
-        if (error || !user) {
-          showToast('Invalid Name or PIN', 'error');
+        const { user, error } = await loginWithPin(pin, username);
+        if (error) {
+          showToast(error, 'error');
           return;
         }
 
@@ -625,6 +630,8 @@ export function init() {
 
   if (btnEmployeeLogout) {
     btnEmployeeLogout.addEventListener('click', () => {
+      const token = state.currentPortalEmployee?.token;
+      if (token !== state.currentUser?.token) endSession(token);
       state.currentPortalEmployee = null;
       if (employeeDashboard) employeeDashboard.classList.add('hidden');
       if (employeeAuth) employeeAuth.classList.remove('hidden');

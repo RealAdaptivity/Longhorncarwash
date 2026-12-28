@@ -6,12 +6,17 @@ import {
   normalizeScheduleCellValue,
   isPtoCell,
   collectSchedulePtoDays,
+  closestYearDate,
+  findTimeOffConflicts,
+  escHtml,
+  canEditSchedules,
   getPtoPeriod,
   getPtoSummary,
   toDateKey,
   saveFileInApp,
   printPage,
 } from './utils.js';
+import { callServer, fetchDirectory } from './session.js';
 
 function updateCellStyles(input) {
   const val = input.value.trim().toUpperCase();
@@ -90,11 +95,11 @@ function renderEditorRows(tbody, rows) {
     const cellsHtml = shifts
       .map((s) => {
         rowTotal += parseShiftHours(s);
-        return `<td><input type="text" class="input-field sched-cell" value="${s ?? ''}" placeholder="7am-8pm" style="padding:5px;text-align:center;margin-bottom:0;"></td>`;
+        return `<td><input type="text" class="input-field sched-cell" value="${escHtml(s)}" placeholder="7am-8pm" style="padding:5px;text-align:center;margin-bottom:0;"></td>`;
       })
       .join('');
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td><strong>${r.employee}</strong></td>${cellsHtml}<td style="text-align:center;font-weight:bold;">${rowTotal.toFixed(1)}</td>`;
+    tr.innerHTML = `<td><strong>${escHtml(r.employee)}</strong></td>${cellsHtml}<td style="text-align:center;font-weight:bold;">${rowTotal.toFixed(1)}</td>`;
     tbody.appendChild(tr);
     bindEditorRowEvents(tr);
   });
@@ -103,10 +108,8 @@ function renderEditorRows(tbody, rows) {
 // --- PTO on the schedule ---
 // Look up user ids by (lower-cased) schedule name.
 async function fetchNameToUser() {
-  const { data, error } = await window.supabaseClient.from('users').select('id, name');
-  if (error) throw error;
   const nameToId = {};
-  (data || []).forEach((u) => {
+  (await fetchDirectory()).forEach((u) => {
     if (u.name) nameToId[u.name.trim().toLowerCase()] = u.id;
   });
   return nameToId;
@@ -239,60 +242,44 @@ export async function loadSchedules() {
   if (!scheduleList) return;
 
   try {
-    const [schedulesRes, usersRes, logsRes] = await Promise.all([
+    const [schedulesRes, directory] = await Promise.all([
       window.supabaseClient.from('schedules').select('*'),
-      window.supabaseClient.from('users').select('id, name, role, avatar'),
-      window.supabaseClient
-        .from('time_logs')
-        .select('user_id, action, created_at')
-        .order('created_at', { ascending: true }),
+      fetchDirectory(),
     ]);
 
     if (schedulesRes.error) throw schedulesRes.error;
     const rawData = schedulesRes.data;
 
-    const userStatus = {};
-    if (logsRes.data) {
-      logsRes.data.forEach((log) => {
-        userStatus[log.user_id] = log.action;
-      });
-    }
-
     const employeeInfoByName = {};
-    if (usersRes.data) {
-      usersRes.data.forEach((u) => {
-        const lastAction = userStatus[u.id] || 'OUT';
-        const isClockedIn =
-          lastAction === 'IN' || lastAction === 'END_LUNCH' || lastAction === 'CLOCK_IN';
-        let displayRole;
-        let roleClass;
-        const normRole = (u.role || '').trim().toLowerCase();
+    directory.forEach((u) => {
+      let displayRole;
+      let roleClass;
+      const normRole = (u.role || '').trim().toLowerCase();
 
-        if (normRole === 'site manager') {
-          displayRole = 'Site Manager';
-          roleClass = 'role-site-manager';
-        } else if (normRole === 'assistant site manager' || normRole === 'asst. site manager') {
-          displayRole = 'Asst. Site Manager';
-          roleClass = 'role-asst-site-manager';
-        } else if (normRole === 'supervisor') {
-          displayRole = 'Supervisor';
-          roleClass = 'role-supervisor';
-        } else if (normRole === 'employee') {
-          displayRole = 'Attendant';
-          roleClass = 'role-attendant';
-        } else {
-          displayRole = u.role || 'Attendant';
-          roleClass = 'role-generic';
-        }
+      if (normRole === 'site manager') {
+        displayRole = 'Site Manager';
+        roleClass = 'role-site-manager';
+      } else if (normRole === 'assistant site manager' || normRole === 'asst. site manager') {
+        displayRole = 'Asst. Site Manager';
+        roleClass = 'role-asst-site-manager';
+      } else if (normRole === 'supervisor') {
+        displayRole = 'Supervisor';
+        roleClass = 'role-supervisor';
+      } else if (normRole === 'employee') {
+        displayRole = 'Attendant';
+        roleClass = 'role-attendant';
+      } else {
+        displayRole = u.role || 'Attendant';
+        roleClass = 'role-generic';
+      }
 
-        employeeInfoByName[u.name.trim().toLowerCase()] = {
-          role: displayRole,
-          roleClass: roleClass,
-          isClockedIn: isClockedIn,
-          avatar: u.avatar || null,
-        };
-      });
-    }
+      employeeInfoByName[u.name.trim().toLowerCase()] = {
+        role: displayRole,
+        roleClass: roleClass,
+        isClockedIn: u.is_clocked_in,
+        avatar: u.avatar || null,
+      };
+    });
 
     // Pending schedules are drafts: only visible to a logged-in manager so they
     // can review and edit before publishing. Everyone else sees live schedules.
@@ -306,8 +293,14 @@ export async function loadSchedules() {
           const content = JSON.parse(sched.content);
           const match = (content.weekRange || '').match(/(\d+)\/(\d+)/);
           if (match) {
-            const year = new Date(sched.created_at).getFullYear();
-            return new Date(year, parseInt(match[1]) - 1, parseInt(match[2]));
+            // No year in the week range, so use the one closest to when it was
+            // made (a January week posted in December is next year's).
+            const start = closestYearDate(
+              parseInt(match[1]),
+              parseInt(match[2]),
+              new Date(sched.created_at),
+            );
+            if (start) return start;
           }
         } catch (e) {
           console.error('Failed to parse schedule date for sort:', e);
@@ -386,7 +379,7 @@ export async function loadSchedules() {
       if (parsed) {
         try {
           const headersHtml = parsed.headers
-            .map((h) => `<th class="sched-day-header">${h}</th>`)
+            .map((h) => `<th class="sched-day-header">${escHtml(h)}</th>`)
             .join('');
           const activeRows = dedupeRows(parsed.rows).filter((r) =>
             r.shifts.some((s) => s && s !== '-' && s.trim() !== ''),
@@ -400,18 +393,17 @@ export async function loadSchedules() {
                   rowTotal += parseShiftHours(s);
                   const isOff = !s || s === '-' || s.trim().toUpperCase() === 'OFF';
                   const ptoClass = isPtoCell(s) ? ' sched-pto' : '';
-                  return `<td class="sched-shift-cell${isOff ? ' sched-off' : ''}${ptoClass}">${s || '-'}</td>`;
+                  return `<td class="sched-shift-cell${isOff ? ' sched-off' : ''}${ptoClass}">${escHtml(s || '-')}</td>`;
                 })
                 .join('');
               const swapBtn =
                 state.currentPortalEmployee &&
-                r.employee
-                  .toLowerCase()
-                  .includes(state.currentPortalEmployee.name.toLowerCase().split(' ')[0])
-                  ? `<button class="btn-request-swap btn-ghost" data-employee="${r.employee}" data-week="${parsed.weekRange}" style="padding:2px 5px;font-size:0.7rem;border:1px solid var(--border);border-radius:4px;">Request Swap</button>`
+                r.employee.trim().toLowerCase() ===
+                  state.currentPortalEmployee.name.trim().toLowerCase()
+                  ? `<button class="btn-request-swap btn-ghost" data-employee="${escHtml(r.employee)}" data-week="${escHtml(parsed.weekRange)}" style="padding:2px 5px;font-size:0.7rem;border:1px solid var(--border);border-radius:4px;">Request Swap</button>`
                   : '';
               return `<tr>
-              <td class="sched-emp-cell"><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;"><strong>${r.employee}</strong>
+              <td class="sched-emp-cell"><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;"><strong>${escHtml(r.employee)}</strong>
               <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
                 ${swapBtn}
               </div></div></td>
@@ -513,24 +505,22 @@ export async function loadSchedules() {
 
                         const swapBtn =
                           state.currentPortalEmployee &&
-                          normName.includes(
-                            state.currentPortalEmployee.name.toLowerCase().split(' ')[0],
-                          )
-                            ? `<button class="btn-request-swap btn-ghost" data-employee="${r.employee}" data-week="${parsed.weekRange}" style="padding:4px 8px;font-size:0.7rem;border:1px solid var(--border);border-radius:6px;cursor:pointer;">Request Swap</button>`
+                          normName === state.currentPortalEmployee.name.trim().toLowerCase()
+                            ? `<button class="btn-request-swap btn-ghost" data-employee="${escHtml(r.employee)}" data-week="${escHtml(parsed.weekRange)}" style="padding:4px 8px;font-size:0.7rem;border:1px solid var(--border);border-radius:6px;cursor:pointer;">Request Swap</button>`
                             : '';
 
                         const avatarHtml = info.avatar
-                          ? `<img class="sched-roster-avatar" src="${info.avatar}" alt="" />`
-                          : `<div class="sched-roster-avatar">${initials}</div>`;
+                          ? `<img class="sched-roster-avatar" src="${escHtml(info.avatar)}" alt="" />`
+                          : `<div class="sched-roster-avatar">${escHtml(initials)}</div>`;
 
                         return `
                       <div class="sched-roster-item" style="display: flex; align-items: center; justify-content: flex-start; padding: 14px 20px; gap: 25px; flex-wrap: wrap;">
-                        <div class="sched-roster-time" style="font-family: inherit; font-weight: 600; font-size: 0.95rem; color: var(--text-muted); flex: 0 0 110px; text-align: left; min-width: 110px;">${shift}</div>
+                        <div class="sched-roster-time" style="font-family: inherit; font-weight: 600; font-size: 0.95rem; color: var(--text-muted); flex: 0 0 110px; text-align: left; min-width: 110px;">${escHtml(shift)}</div>
                         <div class="sched-roster-emp" style="display: flex; align-items: center; gap: 12px; flex: 0 1 auto; min-width: 0;">
                           ${avatarHtml}
                           <div class="sched-roster-emp-meta" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                            <span class="sched-roster-name" style="font-weight: 600;">${r.employee}</span>
-                            <span class="role-badge ${info.roleClass}">${info.role}</span>
+                            <span class="sched-roster-name" style="font-weight: 600;">${escHtml(r.employee)}</span>
+                            <span class="role-badge ${info.roleClass}">${escHtml(info.role)}</span>
                           </div>
                         </div>
                         <div class="sched-roster-actions" style="display: flex; align-items: center; justify-content: flex-start; gap: 15px; flex: 0 0 auto; min-width: fit-content; flex-shrink: 0;">
@@ -549,7 +539,7 @@ export async function loadSchedules() {
               return `
                 <div class="sched-day-roster-pane ${isPaneHidden}" data-pane-day-idx="${dayIdx}" data-sched-id="${sched.id}">
                   <div style="font-size: 0.95rem; color: var(--text-muted); margin-bottom: 12px; font-weight: 600;">
-                    ${h} | ${dayEmployees.length} Employees Scheduled
+                    ${escHtml(h)} | ${dayEmployees.length} Employees Scheduled
                   </div>
                   <div style="display: flex; flex-direction: column; gap: 10px;">
                     ${listItemsHtml}
@@ -581,20 +571,21 @@ export async function loadSchedules() {
           `;
         } catch (e) {
           console.error(e);
-          contentHtml = `<div style="white-space:pre-wrap;line-height:1.5;">${sched.content}</div>`;
+          contentHtml = `<div style="white-space:pre-wrap;line-height:1.5;">${escHtml(sched.content)}</div>`;
         }
       } else {
-        contentHtml = `<div style="white-space:pre-wrap;line-height:1.5;">${sched.content}</div>`;
+        contentHtml = `<div style="white-space:pre-wrap;line-height:1.5;">${escHtml(sched.content)}</div>`;
       }
 
-      const editBtn = state.managerLoggedIn
+      const canEdit = canEditSchedules();
+      const editBtn = canEdit
         ? `<button class="sched-action-btn sched-action-btn--ghost btn-edit-schedule" data-id="${sched.id}" data-status="${sched.status || 'published'}" data-publish-at="${sched.publish_at || ''}" data-content="${encodeURIComponent(sched.content)}">Edit</button>`
         : '';
       const publishBtn =
-        state.managerLoggedIn && isPending
+        canEdit && isPending
           ? `<button class="sched-action-btn sched-action-btn--publish btn-publish-schedule" data-id="${sched.id}">Publish / Go Live</button>`
           : '';
-      const deleteBtn = state.managerLoggedIn
+      const deleteBtn = canEdit
         ? `<button class="sched-action-btn sched-action-btn--danger btn-delete-schedule" data-id="${sched.id}">Delete</button>`
         : '';
 
@@ -796,11 +787,7 @@ export function init() {
       if (postScheduleSection && !postScheduleSection.classList.contains('hidden')) {
         const ticket = startEditorLoad();
         try {
-          const { data: users } = await window.supabaseClient
-            .from('users')
-            .select('name')
-            .eq('is_approved', true)
-            .order('name', { ascending: true });
+          const users = await fetchDirectory();
           if (!isCurrentEditorLoad(ticket)) return;
           renderEditorRows(scheduleEditorBody, rowsForUsers(users, [], ''));
           scheduleHeaderInputs.forEach((inp, idx) => {
@@ -860,6 +847,10 @@ export function init() {
 
   if (btnSubmitSchedule) {
     btnSubmitSchedule.addEventListener('click', async () => {
+      if (!canEditSchedules()) {
+        showToast("Your role can view schedules but can't change them.", 'error');
+        return;
+      }
       btnSubmitSchedule.disabled = true;
       btnSubmitSchedule.style.opacity = '0.5';
 
@@ -873,21 +864,16 @@ export function init() {
           .select('*')
           .eq('status', 'Approved');
         if (timeoffs) {
-          const conflicts = rows
-            .filter((row) => {
-              const emp = Object.values(state.employeeMap).find(
-                (e) => e.name.toLowerCase() === row.employee.toLowerCase(),
-              );
-              if (!emp) return false;
-              const hasShifts = row.shifts.some((s) => s && s !== '-' && s.trim() !== '');
-              return hasShifts && timeoffs.some((t) => t.user_id === emp.id);
-            })
-            .map((r) => r.employee);
+          const conflicts = findTimeOffConflicts(
+            scheduleData,
+            timeoffs,
+            await fetchNameToUser(),
+          );
 
           if (conflicts.length > 0) {
             const ok = await confirmAppDialog({
               title: 'Time-Off Conflict',
-              message: `Warning: These employees have approved time-off: ${conflicts.join(', ')}. Proceed?`,
+              message: `Warning: These employees are scheduled on days they have approved time off: ${conflicts.join(', ')}. Proceed?`,
               confirmLabel: 'Proceed',
               tone: 'primary',
             });
@@ -985,18 +971,9 @@ export function init() {
         if (!isDraft && contentChanged) {
           try {
             const employeeNames = rows.map((r) => r.employee);
-            const { data: rpcData, error: rpcErr } = await window.supabaseClient.rpc(
-              'send_schedule_notifications',
-              { employee_names: employeeNames, week_range: weekRange },
-            );
-
-            if (rpcErr) {
-              console.warn('Failed to send schedule notifications via database RPC:', rpcErr);
-            } else {
-              console.log('Schedule push notifications RPC result:', rpcData);
-            }
+            await callServer('staff_notify_schedule', { p_names: employeeNames, p_week: weekRange });
           } catch (pushErr) {
-            console.warn('Failed to invoke schedule notifications RPC:', pushErr);
+            console.warn('Failed to send schedule notifications:', pushErr);
           }
         }
 
@@ -1039,6 +1016,13 @@ export function init() {
   // Schedule list delegation (edit, delete, calendar, swap)
   if (scheduleList) {
     scheduleList.addEventListener('click', async (e) => {
+      if (
+        e.target.matches('.btn-edit-schedule, .btn-publish-schedule, .btn-delete-schedule') &&
+        !canEditSchedules()
+      ) {
+        showToast("Your role can view schedules but can't change them.", 'error');
+        return;
+      }
       if (e.target.classList.contains('btn-edit-schedule')) {
         state.editingScheduleId = e.target.dataset.id;
         state.editingScheduleStatus = e.target.dataset.status || 'published';
@@ -1060,11 +1044,7 @@ export function init() {
             if (scheduleHeaderInputs[idx]) scheduleHeaderInputs[idx].value = h;
           });
           const ticket = startEditorLoad();
-          const { data: currentUsers } = await window.supabaseClient
-            .from('users')
-            .select('name')
-            .eq('is_approved', true)
-            .order('name', { ascending: true });
+          const currentUsers = await fetchDirectory();
           if (!isCurrentEditorLoad(ticket)) return;
           renderEditorRows(scheduleEditorBody, rowsForUsers(currentUsers, parsed.rows));
 
@@ -1113,15 +1093,13 @@ export function init() {
             const parsed = sched ? JSON.parse(sched.content) : null;
             if (parsed) {
               const employeeNames = (parsed.rows || []).map((r) => r.employee);
-              const { error: rpcErr } = await window.supabaseClient.rpc(
-                'send_schedule_notifications',
-                { employee_names: employeeNames, week_range: parsed.weekRange || '' },
-              );
-              if (rpcErr)
-                console.warn('Failed to send schedule notifications via database RPC:', rpcErr);
+              await callServer('staff_notify_schedule', {
+                p_names: employeeNames,
+                p_week: parsed.weekRange || '',
+              });
             }
           } catch (pushErr) {
-            console.warn('Failed to invoke schedule notifications RPC:', pushErr);
+            console.warn('Failed to send schedule notifications:', pushErr);
           }
 
           showToast('Schedule published! Employees have been notified.');
@@ -1166,12 +1144,9 @@ export function init() {
 
         if (swapTargetEmployee) {
           try {
-            const { data: users } = await window.supabaseClient
-              .from('users')
-              .select('name')
-              .eq('is_approved', true);
+            const users = await fetchDirectory();
             swapTargetEmployee.innerHTML = '<option value="">Select a teammate...</option>';
-            (users || []).forEach((u) => {
+            users.forEach((u) => {
               if (u.name !== emp) {
                 const opt = document.createElement('option');
                 opt.value = u.name;
@@ -1214,16 +1189,11 @@ export function init() {
       }
       try {
         // Resolve the chosen teammate's id so the request records who it's with.
-        const { data: targetUser } = await window.supabaseClient
-          .from('users')
-          .select('id')
-          .eq('name', target)
-          .limit(1)
-          .maybeSingle();
+        const targetUser = (await fetchDirectory()).find((u) => u.name === target);
 
         const { error } = await window.supabaseClient.from('shift_swaps').insert([
           {
-            original_user_id: state.currentPortalEmployee?.id,
+            original_user_id: (state.currentPortalEmployee || state.currentUser || state.currentManager)?.id,
             target_user_id: targetUser?.id ?? null,
             shift_date: new Date().toISOString().split('T')[0],
             week_range: modalShiftSwap?.dataset.week || null,
@@ -1315,11 +1285,7 @@ export function init() {
         const tbody = document.getElementById('schedule-editor-body');
         if (!tbody) return;
 
-        const { data: currentUsers } = await window.supabaseClient
-          .from('users')
-          .select('name')
-          .eq('is_approved', true)
-          .order('name', { ascending: true });
+        const currentUsers = await fetchDirectory();
         if (!isCurrentEditorLoad(ticket)) return;
         // A PTO day is a one-off: don't copy it into the new week.
         const rows = (parsed.rows || []).map((r) => ({
