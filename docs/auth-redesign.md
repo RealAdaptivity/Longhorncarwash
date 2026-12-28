@@ -5,8 +5,6 @@
 > `supabase/migrations/20261229_staff_sessions.sql` (applied), `modules/session.js`,
 > and `supabase/after-deploy/lock_database.sql` (run once the site is live).
 
-Status: **proposed** — no database or client changes have been applied. This
-document is the plan; each phase ships separately behind review.
 
 ## Background — the current model
 
