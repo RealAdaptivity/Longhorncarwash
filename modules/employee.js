@@ -225,15 +225,17 @@ export async function loadEmployeePortal(userId, name) {
   }
 
   try {
+    const startOfWeek = getStartOfWeek().getTime();
+    const startOfLastWeek = startOfWeek - 7 * 86400000;
     const { data: logsData, error } = await window.supabaseClient
       .from('time_logs')
       .select('id, user_id, action, created_at')
       .eq('user_id', userId)
+      // Covers last week and the biweekly period; punches go back 2 years.
+      .gte('created_at', new Date(startOfWeek - 21 * 86400000).toISOString())
       .order('created_at', { ascending: true });
     if (error) throw error;
 
-    const startOfWeek = getStartOfWeek().getTime();
-    const startOfLastWeek = startOfWeek - 7 * 86400000;
 
     let currentStatus = 'OUT',
       lastIn = null,

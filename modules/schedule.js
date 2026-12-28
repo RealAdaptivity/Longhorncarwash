@@ -9,6 +9,7 @@ import {
   closestYearDate,
   findTimeOffConflicts,
   escHtml,
+  canEditSchedules,
   getPtoPeriod,
   getPtoSummary,
   toDateKey,
@@ -248,6 +249,8 @@ export async function loadSchedules() {
       window.supabaseClient
         .from('time_logs')
         .select('user_id, action, created_at')
+        // Only the latest punch matters (who's on the clock now).
+        .gte('created_at', new Date(Date.now() - 3 * 86400000).toISOString())
         .order('created_at', { ascending: true }),
     ]);
 
@@ -593,14 +596,15 @@ export async function loadSchedules() {
         contentHtml = `<div style="white-space:pre-wrap;line-height:1.5;">${escHtml(sched.content)}</div>`;
       }
 
-      const editBtn = state.managerLoggedIn
+      const canEdit = canEditSchedules();
+      const editBtn = canEdit
         ? `<button class="sched-action-btn sched-action-btn--ghost btn-edit-schedule" data-id="${sched.id}" data-status="${sched.status || 'published'}" data-publish-at="${sched.publish_at || ''}" data-content="${encodeURIComponent(sched.content)}">Edit</button>`
         : '';
       const publishBtn =
-        state.managerLoggedIn && isPending
+        canEdit && isPending
           ? `<button class="sched-action-btn sched-action-btn--publish btn-publish-schedule" data-id="${sched.id}">Publish / Go Live</button>`
           : '';
-      const deleteBtn = state.managerLoggedIn
+      const deleteBtn = canEdit
         ? `<button class="sched-action-btn sched-action-btn--danger btn-delete-schedule" data-id="${sched.id}">Delete</button>`
         : '';
 
@@ -866,6 +870,10 @@ export function init() {
 
   if (btnSubmitSchedule) {
     btnSubmitSchedule.addEventListener('click', async () => {
+      if (!canEditSchedules()) {
+        showToast("Your role can view schedules but can't change them.", 'error');
+        return;
+      }
       btnSubmitSchedule.disabled = true;
       btnSubmitSchedule.style.opacity = '0.5';
 
@@ -1040,6 +1048,13 @@ export function init() {
   // Schedule list delegation (edit, delete, calendar, swap)
   if (scheduleList) {
     scheduleList.addEventListener('click', async (e) => {
+      if (
+        e.target.matches('.btn-edit-schedule, .btn-publish-schedule, .btn-delete-schedule') &&
+        !canEditSchedules()
+      ) {
+        showToast("Your role can view schedules but can't change them.", 'error');
+        return;
+      }
       if (e.target.classList.contains('btn-edit-schedule')) {
         state.editingScheduleId = e.target.dataset.id;
         state.editingScheduleStatus = e.target.dataset.status || 'published';

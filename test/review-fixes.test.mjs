@@ -4,7 +4,10 @@ import {
   closestYearDate,
   escHtml,
   findDoubleTapPunchIds,
+  canEditSchedules,
   findTimeOffConflicts,
+  punchPurgeCutoff,
+  state,
   toDateKey,
 } from '../modules/utils.js';
 
@@ -68,4 +71,25 @@ test('closestYearDate: week ranges resolve across New Year in both directions', 
 test('escHtml: neutralises markup and quotes', () => {
   assert.equal(escHtml(`<img src=x onerror="a('b')">&`), '&lt;img src=x onerror=&quot;a(&#39;b&#39;)&quot;&gt;&amp;');
   assert.equal(escHtml(null), '');
+});
+
+test('punchPurgeCutoff: keeps 2 years, even if the device date is wrong', () => {
+  const newest = '2028-06-15T18:00:00Z';
+  const now = Date.parse('2028-06-16T18:00:00Z');
+  assert.equal(toDateKey(punchPurgeCutoff(newest, now)), '2026-06-15');
+  // Device thinks it's 2040: still judged by the newest punch.
+  assert.equal(toDateKey(punchPurgeCutoff(newest, Date.parse('2040-01-01'))), '2026-06-15');
+  // A punch stamped in the future doesn't move it forward either.
+  assert.equal(toDateKey(punchPurgeCutoff('2040-01-01T18:00:00Z', now)), '2026-06-16');
+  assert.equal(punchPurgeCutoff(undefined, now), null);
+});
+
+test('canEditSchedules: Supervisors can only view', () => {
+  state.managerLoggedIn = true;
+  state.currentManagerRole = 'Supervisor';
+  assert.equal(canEditSchedules(), false);
+  state.currentManagerRole = 'Site Manager';
+  assert.equal(canEditSchedules(), true);
+  state.managerLoggedIn = false;
+  assert.equal(canEditSchedules(), false);
 });

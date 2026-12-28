@@ -80,11 +80,6 @@ export function buildAutoSweepClearedRow(userId, openInCreatedAt) {
   };
 }
 
-// Pure validator for a punch transition. Given the employee's last recorded
-// action (or null/undefined if they have none) and the action they're
-// attempting, returns a human-readable error string if the transition is
-// invalid, or null if it's allowed. Shared by the online and offline punch
-// paths so both enforce the same rules.
 // Two identical punches this close together are a double-tap, not a new shift.
 const DOUBLE_TAP_MS = 2 * 60 * 1000;
 
@@ -123,6 +118,11 @@ export function escHtml(s) {
     .replace(/'/g, '&#39;');
 }
 
+// Pure validator for a punch transition. Given the employee's last recorded
+// action (or null/undefined if they have none) and the action they're
+// attempting, returns a human-readable error string if the transition is
+// invalid, or null if it's allowed. Shared by the online and offline punch
+// paths so both enforce the same rules.
 export function getPunchTransitionError(lastAction, action) {
   if (lastAction === null || lastAction === undefined) {
     return action === 'IN' ? null : 'You must clock in first.';
@@ -1056,6 +1056,27 @@ export function pickOpenInCreatedAtForSweepOut(inLogs, deletedOutCreatedAt) {
     }
   }
   return best;
+}
+
+/** Payroll records (punches) are kept this long. */
+export const PUNCH_RETENTION_YEARS = 2;
+
+/**
+ * Punches before this moment may be deleted. Uses the earlier of this device's
+ * clock and the newest punch on record, so a device with its date set wrong
+ * can't delete records early. Null when there are no punches to go by.
+ */
+export function punchPurgeCutoff(newestPunchAt, now = Date.now()) {
+  const newest = new Date(newestPunchAt ?? NaN).getTime();
+  if (!Number.isFinite(newest)) return null;
+  const cutoff = new Date(Math.min(newest, now));
+  cutoff.setFullYear(cutoff.getFullYear() - PUNCH_RETENTION_YEARS);
+  return cutoff;
+}
+
+/** Supervisors can view schedules but not post, edit, publish or delete them. */
+export function canEditSchedules() {
+  return state.managerLoggedIn && state.currentManagerRole !== 'Supervisor';
 }
 
 // --- Paged fetch ---

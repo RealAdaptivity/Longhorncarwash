@@ -1539,6 +1539,9 @@ export function init() {
           .from('time_logs')
           .select('id, user_id, created_at')
           .eq('edited_by_manager', SYSTEM_AUTO_SWEEP_LABEL)
+          // Only as far back as the 5 schedules loaded above can vouch for:
+          // older payroll records must not be changed.
+          .gte('created_at', new Date(Date.now() - 35 * 86400000).toISOString())
           .order('created_at', { ascending: false })
           .range(from, to);
         if (sweepErr) return;
