@@ -23,7 +23,7 @@ import {
   escHtml,
   punchPurgeCutoff,
 } from './utils.js';
-import { callServer, endSession, loginWithPassword } from './session.js';
+import { callServer, endSession, loginWithPassword, loginWithPin } from './session.js';
 import { fetchSettings } from './settings.js';
 
 // Who to record on approvals and corrections. state.currentManager is the whole
@@ -1342,6 +1342,66 @@ async function approveReset(kind, userId) {
   }
 }
 
+// Give someone a new PIN from Edit Employee. The database signs them out
+// everywhere, keeps PINs unique, and refuses to change someone above your role.
+async function setEmployeePin() {
+  const input = document.getElementById('edit-employee-pin');
+  const userId = state.selectedEmployeeForLogs;
+  const pin = input ? input.value.trim() : '';
+  if (!userId) return;
+  if (!/^\d{4}$/.test(pin)) {
+    showToast('Enter a new 4-digit PIN', 'error');
+    return;
+  }
+  const button = document.getElementById('btn-set-employee-pin');
+  if (button) button.disabled = true;
+  try {
+    const { data, error } = await window.supabaseClient
+      .from('users')
+      .update({ pin, pending_pin: null })
+      .eq('id', userId)
+      .select('id');
+    if (error?.code === '23505') {
+      showToast('Another employee already uses that PIN. Pick a different one.', 'error');
+      return;
+    }
+    if (error) throw error;
+    if (!data?.length) throw new Error('No account was changed');
+    input.value = '';
+    const name = state.employeeMap[userId]?.name || 'this employee';
+    showToast(`New PIN saved for ${name}.`);
+    await renewOwnSignIn(userId, pin);
+    loadTimesheets();
+  } catch (err) {
+    showToast(serverMessage(err, 'Failed to change the PIN.'), 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+// Changing your own PIN ends your sign-in too, so sign in again with the new one.
+async function renewOwnSignIn(userId, pin) {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem('lcw_web_user') || 'null');
+  } catch {
+    /* unreadable: nobody is remembered on this device */
+  }
+  const holders = ['currentManager', 'currentUser', 'currentPortalEmployee'].filter(
+    (key) => state[key]?.id === userId,
+  );
+  if (!holders.length && saved?.id !== userId) return;
+  const { user } = await loginWithPin(pin).catch(() => ({}));
+  if (!user) {
+    showToast('Your new PIN is saved. Sign out, then sign in with it.', 'warning');
+    return;
+  }
+  holders.forEach((key) => {
+    state[key] = user;
+  });
+  if (saved?.id === userId) localStorage.setItem('lcw_web_user', JSON.stringify(user));
+}
+
 // The database explains when someone's role isn't allowed to do something.
 function serverMessage(err, fallback) {
   return err?.code === '42501' && !/row-level security|permission denied/.test(err.message)
@@ -2020,12 +2080,16 @@ export function init() {
         const pwdEl = document.getElementById('edit-employee-password');
         if (pwdEl) pwdEl.value = '';
         toggleEditEmployeePassword();
-        loadTimesheets();
+        // They typed a new PIN too and pressed this button instead of Set New PIN.
+        if (document.getElementById('edit-employee-pin')?.value.trim()) await setEmployeePin();
+        else loadTimesheets();
       } catch (err) {
         showToast(serverMessage(err, 'Error updating employee details.'), 'error');
       }
     });
   }
+
+  document.getElementById('btn-set-employee-pin')?.addEventListener('click', setEmployeePin);
 
   // Employee-details role change → reveal/hide the manager password field
   const editEmployeeRoleEl = document.getElementById('edit-employee-role');
@@ -2650,6 +2714,11 @@ export async function openManageLogs(userId, userName, options = {}) {
   const pwdInput = document.getElementById('edit-employee-password');
   if (pwdInput) pwdInput.value = '';
   toggleEditEmployeePassword();
+  const pinInput = document.getElementById('edit-employee-pin');
+  if (pinInput) pinInput.value = '';
+  document
+    .getElementById('edit-employee-pin-wrap')
+    ?.classList.toggle('hidden', !!(emp && emp.removed_at));
 
   const firstEl = document.getElementById('edit-employee-first-name');
   const lastEl = document.getElementById('edit-employee-last-name');

@@ -24,7 +24,7 @@
   <link rel="apple-touch-icon" href="app_icon_longhorn_1777337011552.png">
   <meta name="theme-color" content="#a93b2f">
 
-  <link rel="stylesheet" href="index.css?v=7" />
+  <link rel="stylesheet" href="index.css?v=8" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
@@ -1171,18 +1171,18 @@
                       placeholder="Last Name" />
                   </div>
                 </div>
-                <div style="display: flex; gap: 10px; align-items: flex-end;">
-                  <div style="flex: 1;">
+                <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;">
+                  <div style="flex: 1; min-width: 130px;">
                     <label style="font-size: 0.8rem; color: var(--text-muted);">Username</label>
                     <input type="text" id="edit-employee-login-name" class="input-field"
                       style="padding: 8px; font-size: 0.9rem;" />
                   </div>
-                  <div style="flex: 0.5;">
+                  <div style="flex: 0.5; min-width: 95px;">
                     <label style="font-size: 0.8rem; color: var(--text-muted);">Rate / Salary ($)</label>
                     <input type="number" id="edit-employee-pay-rate" step="0.01" class="input-field"
                       style="padding: 8px; font-size: 0.9rem;" placeholder="0.00" />
                   </div>
-                  <div style="flex: 0.6;">
+                  <div style="flex: 0.6; min-width: 110px;">
                     <label style="font-size: 0.8rem; color: var(--text-muted);">Tax Filing Status</label>
                     <select id="edit-employee-tax-status" class="input-field" style="padding: 8px; font-size: 0.9rem;">
                       <option value="">None</option>
@@ -1192,7 +1192,7 @@
                       <option value="Head of Household">Head of Household</option>
                     </select>
                   </div>
-                  <div style="flex: 0.6;">
+                  <div style="flex: 0.6; min-width: 110px;">
                     <label style="font-size: 0.8rem; color: var(--text-muted);">Role</label>
                     <select id="edit-employee-role" class="input-field" style="padding: 8px; font-size: 0.9rem;">
                       <option value="Employee">Employee</option>
@@ -1259,6 +1259,20 @@
                     asked for at least 2 weeks ahead; sick days and rain days don't need notice. Use a day by typing
                     <b>PTO</b> on the schedule, approving a PTO request, or adding it above. Tap ✕ on a day to give it
                     back.</div>
+                </div>
+                <div id="edit-employee-pin-wrap" style="margin-top: 12px;">
+                  <label for="edit-employee-pin"
+                    style="display: block; font-size: 0.8rem; color: var(--text-muted); margin-bottom: 5px;">Change
+                    PIN <span style="font-weight: normal;">(works right away and signs them out everywhere
+                      else)</span></label>
+                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <input type="text" id="edit-employee-pin" class="input-field" inputmode="numeric" maxlength="4"
+                      style="flex: 1; min-width: 150px; max-width: 220px; margin: 0;" placeholder="New 4-digit PIN"
+                      autocomplete="off" />
+                    <button id="btn-set-employee-pin" class="btn-primary" type="button"
+                      style="padding: 10px 16px; border-radius: 8px; border: none; cursor: pointer;">Set New
+                      PIN</button>
+                  </div>
                 </div>
                 <div id="edit-employee-password-wrap" class="hidden" style="margin-top: 12px;">
                   <label
