@@ -14,6 +14,37 @@
         "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "Longhorn Car Wash takes a photo when you clock in or out to confirm it is you, and lets you add photos to reports.",
         "NSPhotoLibraryUsageDescription": "Longhorn Car Wash lets you attach photos from your library to your profile and to maintenance or incident reports."
+      },
+      "privacyManifests": {
+        "NSPrivacyAccessedAPITypes": [
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "CA92.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "0A2A.1",
+              "3B52.1",
+              "C617.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryDiskSpace",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "E174.1",
+              "85F4.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategorySystemBootTime",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "35F9.1"
+            ]
+          }
+        ]
       }
     },
     "android": {
@@ -31,7 +62,10 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Longhorn Car Wash needs your location to verify you are on-site when clocking in."
+          "locationWhenInUsePermission": "Longhorn Car Wash needs your location to verify you are on-site when clocking in.",
+          "locationAlwaysAndWhenInUsePermission": "Longhorn Car Wash only uses your location while the app is open, to verify you are on-site when clocking in.",
+          "locationAlwaysPermission": "Longhorn Car Wash only uses your location while the app is open, to verify you are on-site when clocking in.",
+          "motionUsagePermission": "Longhorn Car Wash does not track your movement; motion data is never collected."
         }
       ],
       [
@@ -40,7 +74,12 @@
           "backgroundColor": "#0f1117"
         }
       ],
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": "Longhorn Car Wash keeps your sign-in stored securely on this device."
+        }
+      ],
       "expo-status-bar",
       [
         "expo-notifications",
