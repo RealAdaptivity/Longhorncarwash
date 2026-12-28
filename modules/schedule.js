@@ -127,7 +127,7 @@ async function findPtoOverages(scheduleData) {
     window.supabaseClient.from('users').select('id, name, hire_date').in('id', userIds),
     window.supabaseClient
       .from('pto_days')
-      .select('user_id, pto_date')
+      .select('user_id, pto_date, schedule_id')
       .in('user_id', userIds)
       .gte('pto_date', toDateKey(since)),
     window.supabaseClient
@@ -141,11 +141,15 @@ async function findPtoOverages(scheduleData) {
   const overages = [];
   (usersRes.data || []).forEach((u) => {
     const mine = days.filter((d) => d.user_id === u.id).map((d) => d.pto_date);
+    // Saving replaces only schedule-made PTO on the dates this schedule covers;
+    // requested and manager-added days stay, so they still count.
     const ptoDates = [
-      ...(recordedRes.data || [])
-        .filter((r) => r.user_id === u.id && !covered.has(r.pto_date))
-        .map((r) => r.pto_date),
-      ...mine,
+      ...new Set([
+        ...(recordedRes.data || [])
+          .filter((r) => r.user_id === u.id && !(covered.has(r.pto_date) && r.schedule_id))
+          .map((r) => r.pto_date),
+        ...mine,
+      ]),
     ];
     const adjustments = (adjRes.data || []).filter((a) => a.user_id === u.id);
     // Check each PTO year this schedule touches, as of its last PTO day in it
@@ -187,7 +191,9 @@ async function syncSchedulePtoDays(scheduleId, scheduleData) {
       .delete()
       .in('user_id', userIds)
       .in('pto_date', coveredDates)
-      // PTO from approved requests isn't the schedule's to remove.
+      // Only schedule-made PTO is the schedule's to remove: days from approved
+      // requests or added by a manager in Edit Employee stay.
+      .not('schedule_id', 'is', null)
       .is('time_off_request_id', null);
     if (error) throw error;
   }
