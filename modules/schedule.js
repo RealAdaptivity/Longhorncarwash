@@ -16,33 +16,22 @@ import {
   saveFileInApp,
   printPage,
 } from './utils.js';
+import {
+  buildScheduleDays,
+  chicagoToday,
+  daysHtml,
+  formatWeekTitle,
+  pickDefaultWeek,
+  printTableHtml,
+} from './schedule-view.js';
 import { callServer, fetchDirectory } from './session.js';
 
 function updateCellStyles(input) {
   const val = input.value.trim().toUpperCase();
-  input.style.fontWeight = 'bold';
-  input.style.borderRadius = '6px';
-  input.style.border = '1px solid var(--border)';
-  input.style.textAlign = 'center';
-  input.style.width = '80px';
-  input.style.padding = '6px';
-  if (!val || val === '-' || val === 'OFF') {
-    input.style.background = 'rgba(231, 76, 60, 0.15)';
-    input.style.color = 'var(--danger)';
-    input.style.borderColor = 'var(--danger)';
-  } else if (val === 'OC') {
-    input.style.background = 'rgba(243, 156, 18, 0.15)';
-    input.style.color = '#f39c12';
-    input.style.borderColor = '#f39c12';
-  } else if (val === 'PTO') {
-    input.style.background = 'rgba(41, 128, 185, 0.15)';
-    input.style.color = '#2980b9';
-    input.style.borderColor = '#2980b9';
-  } else {
-    input.style.background = 'rgba(46, 204, 113, 0.15)';
-    input.style.color = 'var(--success)';
-    input.style.borderColor = 'var(--success)';
-  }
+  const kind =
+    !val || val === '-' || val === 'OFF' ? 'off' : val === 'OC' || val === 'PTO' ? val.toLowerCase() : 'on';
+  input.classList.remove('is-off', 'is-oc', 'is-pto', 'is-on');
+  input.classList.add(`is-${kind}`);
 }
 
 function recalculateRowTotal(tr) {
@@ -53,11 +42,7 @@ function recalculateRowTotal(tr) {
   const totalCell = tr.cells[tr.cells.length - 1];
   if (totalCell) {
     totalCell.textContent = rowTotal.toFixed(1);
-    if (rowTotal > 40) {
-      totalCell.style.color = 'var(--danger)';
-    } else {
-      totalCell.style.color = 'var(--text)';
-    }
+    totalCell.classList.toggle('is-overtime', rowTotal > 40);
   }
 }
 
@@ -95,11 +80,11 @@ function renderEditorRows(tbody, rows) {
     const cellsHtml = shifts
       .map((s) => {
         rowTotal += parseShiftHours(s);
-        return `<td><input type="text" class="input-field sched-cell" value="${escHtml(s)}" placeholder="7am-8pm" style="padding:5px;text-align:center;margin-bottom:0;"></td>`;
+        return `<td><input type="text" class="input-field sched-cell" value="${escHtml(s)}" placeholder="7am-8pm"></td>`;
       })
       .join('');
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td><strong>${escHtml(r.employee)}</strong></td>${cellsHtml}<td style="text-align:center;font-weight:bold;">${rowTotal.toFixed(1)}</td>`;
+    tr.innerHTML = `<td><strong>${escHtml(r.employee)}</strong></td>${cellsHtml}<td class="sched-row-total${rowTotal > 40 ? ' is-overtime' : ''}">${rowTotal.toFixed(1)}</td>`;
     tbody.appendChild(tr);
     bindEditorRowEvents(tr);
   });
@@ -237,45 +222,148 @@ function bindEditorRowEvents(tr) {
   });
 }
 
-export async function loadSchedules() {
+// The weeks last loaded, oldest first, and the one the person chose to look at
+// (null = open on the current week).
+let weeks = [];
+let chosenWeekId = null;
+let people = {};
+let columnsWatcher = null;
+
+const ROLE_LABELS = {
+  'site manager': 'Site Manager',
+  'assistant site manager': 'Asst. Site Manager',
+  'asst. site manager': 'Asst. Site Manager',
+  supervisor: 'Supervisor',
+  employee: '',
+};
+
+const chicagoTime = (iso, opts) =>
+  new Date(iso).toLocaleString('en-US', {
+    timeZone: 'America/Chicago',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    ...opts,
+  });
+
+function toWeek(sched) {
+  let content = null;
+  try {
+    const parsed = JSON.parse(sched.content);
+    if (Array.isArray(parsed?.headers) && Array.isArray(parsed?.rows)) content = parsed;
+  } catch (e) {
+    console.error('Failed to read schedule:', e);
+  }
+  const refDate = new Date(sched.created_at);
+  // No year in the week range, so use the one closest to when it was made (a
+  // January week posted in December is next year's).
+  const m = String(content?.weekRange || '').match(/(\d+)\/(\d+)/);
+  const start = (m && closestYearDate(Number(m[1]), Number(m[2]), refDate)) || refDate;
+  return { id: String(sched.id), sched, content, refDate, start, isDraft: sched.status === 'pending' };
+}
+
+function selectedWeek() {
+  return weeks.find((w) => w.id === chosenWeekId) || pickDefaultWeek(weeks);
+}
+
+// On a phone the columns scroll sideways: start on today. Waits for the
+// columns to have a size, since the page may be drawn before it's shown.
+function startOnToday(container) {
+  columnsWatcher?.disconnect();
+  columnsWatcher = null;
+  const days = container.querySelector('.sc-days');
+  const today = days?.querySelector('.sc-day--today');
+  if (!today || typeof ResizeObserver === 'undefined') return;
+  columnsWatcher = new ResizeObserver(() => {
+    if (!days.clientWidth) return;
+    days.scrollLeft = today.offsetLeft - (days.clientWidth - today.offsetWidth) / 2;
+    columnsWatcher?.disconnect();
+    columnsWatcher = null;
+  });
+  columnsWatcher.observe(days);
+}
+
+function weekStatusHtml(week) {
+  const { sched, isDraft } = week;
+  const status = isDraft
+    ? `<span class="sc-draft">Draft, not live</span> Made ${chicagoTime(sched.created_at)}${
+        sched.publish_at ? `. Goes live by itself ${chicagoTime(sched.publish_at)}` : ''
+      }`
+    : `Posted ${chicagoTime(sched.created_at, { weekday: 'short' })}`;
+  const canEdit = canEditSchedules();
+  const edit = canEdit
+    ? `${isDraft ? `<button type="button" class="sc-btn sc-btn--solid btn-publish-schedule" data-id="${escHtml(sched.id)}">Publish</button>` : ''}
+        <button type="button" class="sc-btn btn-edit-schedule" data-id="${escHtml(sched.id)}" data-status="${escHtml(sched.status || 'published')}" data-publish-at="${escHtml(sched.publish_at || '')}" data-content="${encodeURIComponent(sched.content)}">Edit week</button>
+        <button type="button" class="sc-btn sc-btn--danger btn-delete-schedule" data-id="${escHtml(sched.id)}">Delete</button>`
+    : '';
+  // The print button here is for phones, where the one in the header is hidden.
+  return `<div class="sc-status"><p>${status}</p><div class="sc-actions${canEdit ? ' sc-actions--edit' : ''}">${edit}<button type="button" class="sc-btn btn-print-week">Print</button></div></div>`;
+}
+
+function renderWeek() {
+  const list = document.getElementById('schedule-list');
+  const title = document.getElementById('schedule-week-title');
+  const select = document.getElementById('schedule-week-select');
+  if (!list) return;
+
+  const week = selectedWeek();
+  const index = weeks.indexOf(week);
+  const weekName = (w) => formatWeekTitle(w.content?.weekRange);
+  if (title) title.textContent = week ? weekName(week) : 'Schedule';
+  if (select) {
+    select.innerHTML = weeks
+      .map((w) => `<option value="${escHtml(w.id)}">${escHtml(weekName(w))}${w.isDraft ? ' (Draft)' : ''}</option>`)
+      .join('');
+    select.disabled = weeks.length < 2;
+    if (week) select.value = week.id;
+  }
+  const prev = document.getElementById('btn-schedule-prev');
+  const next = document.getElementById('btn-schedule-next');
+  if (prev) prev.disabled = index <= 0;
+  if (next) next.disabled = index < 0 || index >= weeks.length - 1;
+
+  if (!week) {
+    list.innerHTML = '<p class="sc-message">No schedules posted yet.</p>';
+    return;
+  }
+  const me = (state.currentPortalEmployee || state.currentUser)?.name || '';
+  const body = week.content
+    ? daysHtml(buildScheduleDays(week.content, { refDate: week.refDate }), {
+        people,
+        me,
+        weekRange: week.content.weekRange || '',
+      }) + printTableHtml(week.content)
+    : `<p class="sc-message sc-message--text">${escHtml(week.sched.content)}</p>`;
+  list.innerHTML = `${weekStatusHtml(week)}${body}`;
+  startOnToday(list);
+}
+
+function stepWeek(by) {
+  const target = weeks[weeks.indexOf(selectedWeek()) + by];
+  if (!target) return;
+  chosenWeekId = target.id;
+  renderWeek();
+}
+
+/** Load every schedule and draw one. `showId` opens a particular one (after saving it). */
+export async function loadSchedules(showId) {
   const scheduleList = document.getElementById('schedule-list');
   if (!scheduleList) return;
+  if (showId) chosenWeekId = String(showId);
 
   try {
     const [schedulesRes, directory] = await Promise.all([
       window.supabaseClient.from('schedules').select('*'),
       fetchDirectory(),
     ]);
-
     if (schedulesRes.error) throw schedulesRes.error;
-    const rawData = schedulesRes.data;
 
-    const employeeInfoByName = {};
+    people = {};
     directory.forEach((u) => {
-      let displayRole;
-      let roleClass;
-      const normRole = (u.role || '').trim().toLowerCase();
-
-      if (normRole === 'site manager') {
-        displayRole = 'Site Manager';
-        roleClass = 'role-site-manager';
-      } else if (normRole === 'assistant site manager' || normRole === 'asst. site manager') {
-        displayRole = 'Asst. Site Manager';
-        roleClass = 'role-asst-site-manager';
-      } else if (normRole === 'supervisor') {
-        displayRole = 'Supervisor';
-        roleClass = 'role-supervisor';
-      } else if (normRole === 'employee') {
-        displayRole = 'Attendant';
-        roleClass = 'role-attendant';
-      } else {
-        displayRole = u.role || 'Attendant';
-        roleClass = 'role-generic';
-      }
-
-      employeeInfoByName[u.name.trim().toLowerCase()] = {
-        role: displayRole,
-        roleClass: roleClass,
+      const role = (u.role || '').trim();
+      people[(u.name || '').trim().toLowerCase()] = {
+        role: ROLE_LABELS[role.toLowerCase()] ?? role,
         isClockedIn: u.is_clocked_in,
         avatar: u.avatar || null,
       };
@@ -283,362 +371,14 @@ export async function loadSchedules() {
 
     // Pending schedules are drafts: only visible to a logged-in manager so they
     // can review and edit before publishing. Everyone else sees live schedules.
-    const visibleData = state.managerLoggedIn
-      ? rawData
-      : rawData.filter((s) => s.status !== 'pending');
-
-    const data = visibleData.sort((a, b) => {
-      function getStart(sched) {
-        try {
-          const content = JSON.parse(sched.content);
-          const match = (content.weekRange || '').match(/(\d+)\/(\d+)/);
-          if (match) {
-            // No year in the week range, so use the one closest to when it was
-            // made (a January week posted in December is next year's).
-            const start = closestYearDate(
-              parseInt(match[1]),
-              parseInt(match[2]),
-              new Date(sched.created_at),
-            );
-            if (start) return start;
-          }
-        } catch (e) {
-          console.error('Failed to parse schedule date for sort:', e);
-        }
-        return new Date(sched.created_at);
-      }
-      return getStart(a) - getStart(b);
-    });
-
-    const scheduleSelector = document.getElementById('schedule-selector');
-    if (scheduleSelector) scheduleSelector.innerHTML = '';
-    scheduleList.innerHTML = '';
-
-    if (!data || data.length === 0) {
-      scheduleList.innerHTML =
-        '<div style="background:var(--card);padding:30px;border-radius:15px;text-align:center;color:var(--text-muted);">No schedules posted yet.</div>';
-      return;
-    }
-
-    data.forEach((sched, index) => {
-      let parsed;
-      try {
-        parsed = JSON.parse(sched.content);
-      } catch (e) {
-        parsed = null;
-      }
-      const weekRange = parsed ? parsed.weekRange || 'Weekly Schedule' : 'Weekly Schedule';
-      const isPending = sched.status === 'pending';
-
-      if (scheduleSelector) {
-        const btn = document.createElement('button');
-        btn.className = 'btn-ghost';
-        btn.style.cssText =
-          'padding:8px 15px;border:1px solid var(--border);border-radius:8px;cursor:pointer;font-size:0.9rem;transition:all 0.2s;';
-        if (isPending) {
-          btn.style.borderStyle = 'dashed';
-          btn.style.borderColor = '#f39c12';
-          btn.textContent = `${weekRange} (Draft)`;
-        } else {
-          btn.textContent = weekRange;
-        }
-        btn.onclick = () => {
-          document.querySelectorAll('.schedule-card').forEach((c) => c.classList.add('hidden'));
-          document.getElementById(`schedule-card-${sched.id}`)?.classList.remove('hidden');
-          Array.from(scheduleSelector.children).forEach((b) => {
-            b.style.borderColor = 'var(--border)';
-            b.style.background = 'none';
-          });
-          btn.style.borderColor = 'var(--primary)';
-          btn.style.background = 'rgba(169,59,47,0.1)';
-        };
-        if (index === data.length - 1) {
-          btn.style.borderColor = 'var(--primary)';
-          btn.style.background = 'rgba(169,59,47,0.1)';
-        }
-        scheduleSelector.appendChild(btn);
-      }
-
-      const div = document.createElement('div');
-      div.id = `schedule-card-${sched.id}`;
-      div.className = 'schedule-card' + (index === data.length - 1 ? '' : ' hidden');
-      div.style.cssText = isPending
-        ? 'background:var(--card);padding:20px;border-radius:12px;border:2px dashed #f39c12;margin-bottom:20px;'
-        : 'background:var(--card);padding:20px;border-radius:12px;border:1px solid var(--border);margin-bottom:20px;';
-
-      const time = new Date(sched.created_at).toLocaleString('en-US', {
-        timeZone: 'America/Chicago',
-        weekday: 'long',
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      });
-
-      let contentHtml;
-      if (parsed) {
-        try {
-          const headersHtml = parsed.headers
-            .map((h) => `<th class="sched-day-header">${escHtml(h)}</th>`)
-            .join('');
-          const activeRows = dedupeRows(parsed.rows).filter((r) =>
-            r.shifts.some((s) => s && s !== '-' && s.trim() !== ''),
-          );
-
-          const rowsHtml = activeRows
-            .map((r) => {
-              let rowTotal = 0;
-              const cellsHtml = r.shifts
-                .map((s) => {
-                  rowTotal += parseShiftHours(s);
-                  const isOff = !s || s === '-' || s.trim().toUpperCase() === 'OFF';
-                  const ptoClass = isPtoCell(s) ? ' sched-pto' : '';
-                  return `<td class="sched-shift-cell${isOff ? ' sched-off' : ''}${ptoClass}">${escHtml(s || '-')}</td>`;
-                })
-                .join('');
-              const swapBtn =
-                state.currentPortalEmployee &&
-                r.employee.trim().toLowerCase() ===
-                  state.currentPortalEmployee.name.trim().toLowerCase()
-                  ? `<button class="btn-request-swap btn-ghost" data-employee="${escHtml(r.employee)}" data-week="${escHtml(parsed.weekRange)}" style="padding:2px 5px;font-size:0.7rem;border:1px solid var(--border);border-radius:4px;">Request Swap</button>`
-                  : '';
-              return `<tr>
-              <td class="sched-emp-cell"><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;"><strong>${escHtml(r.employee)}</strong>
-              <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
-                ${swapBtn}
-              </div></div></td>
-              ${cellsHtml}
-              <td class="sched-total-cell">${rowTotal.toFixed(1)}</td>
-            </tr>`;
-            })
-            .join('');
-
-          // Helper to get tab labels (e.g. "Wed", "18")
-          function getDayTabInfo(header) {
-            const parts = header.trim().split(/\s+/);
-            const name = parts[0].toUpperCase();
-            let number = '';
-            if (parts[1] && parts[1].includes('/')) {
-              number = parts[1].split('/')[1];
-            }
-            return { name, number };
-          }
-
-          // Determine which day index to display by default (matching today's day name, otherwise 0)
-          const dayMap = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 };
-          const currentDayOfWeek = new Date().getDay();
-          let activeDayIndex = 0; // fallback to index 0 (usually Wednesday)
-          parsed.headers.forEach((h, idx) => {
-            const tab = getDayTabInfo(h);
-            if (dayMap[tab.name] === currentDayOfWeek) {
-              activeDayIndex = idx;
-            }
-          });
-
-          // Generate day tabs
-          const dayTabsHtml = parsed.headers
-            .map((h, idx) => {
-              const tab = getDayTabInfo(h);
-              const isActive = idx === activeDayIndex;
-              return `
-                <div class="sched-day-tab ${isActive ? 'active' : ''}" data-day-idx="${idx}" data-sched-id="${sched.id}">
-                  <div class="sched-day-tab-name">${tab.name}</div>
-                  <div class="sched-day-tab-date">${tab.number || idx + 1}</div>
-                </div>
-              `;
-            })
-            .join('');
-
-          // Helper to sort shifts by start time
-          function getShiftStartMinutes(s) {
-            if (!s || s === '-' || s.toUpperCase() === 'OFF') return 9999;
-            const timePart = s.split('-')[0].trim().toUpperCase();
-            let [time, ampm] = timePart.split(/\s+/);
-            if (!ampm && (timePart.endsWith('AM') || timePart.endsWith('PM'))) {
-              ampm = timePart.slice(-2);
-              time = timePart.slice(0, -2);
-            }
-            let [hours, minutes] = time.split(':').map(Number);
-            if (isNaN(minutes)) minutes = 0;
-            if (ampm === 'PM' && hours < 12) hours += 12;
-            if (ampm === 'AM' && hours === 12) hours = 0;
-            return hours * 60 + minutes;
-          }
-
-          // Generate daily rosters HTML
-          const rostersHtml = parsed.headers
-            .map((h, dayIdx) => {
-              const isPaneHidden = dayIdx !== activeDayIndex ? 'hidden' : '';
-
-              // Filter active rows that have a valid shift (not OFF) on this day
-              const dayEmployees = activeRows.filter((r) => {
-                const s = r.shifts[dayIdx];
-                // PTO days are off, so they aren't on the day's roster.
-                return s && s !== '-' && s.trim().toUpperCase() !== 'OFF' && !isPtoCell(s);
-              });
-
-              // Sort chronologically by start time
-              dayEmployees.sort((a, b) => {
-                return (
-                  getShiftStartMinutes(a.shifts[dayIdx]) - getShiftStartMinutes(b.shifts[dayIdx])
-                );
-              });
-
-              const listItemsHtml =
-                dayEmployees.length > 0
-                  ? dayEmployees
-                      .map((r) => {
-                        const shift = r.shifts[dayIdx];
-                        const normName = r.employee.trim().toLowerCase();
-                        const info = employeeInfoByName[normName] || {
-                          role: 'Attendant',
-                          roleClass: 'role-attendant',
-                          isClockedIn: false,
-                        };
-
-                        const initials = r.employee
-                          .split(/\s+/)
-                          .map((p) => p[0])
-                          .join('')
-                          .slice(0, 2)
-                          .toUpperCase();
-
-                        const swapBtn =
-                          state.currentPortalEmployee &&
-                          normName === state.currentPortalEmployee.name.trim().toLowerCase()
-                            ? `<button class="btn-request-swap btn-ghost" data-employee="${escHtml(r.employee)}" data-week="${escHtml(parsed.weekRange)}" style="padding:4px 8px;font-size:0.7rem;border:1px solid var(--border);border-radius:6px;cursor:pointer;">Request Swap</button>`
-                            : '';
-
-                        const avatarHtml = info.avatar
-                          ? `<img class="sched-roster-avatar" src="${escHtml(info.avatar)}" alt="" />`
-                          : `<div class="sched-roster-avatar">${escHtml(initials)}</div>`;
-
-                        return `
-                      <div class="sched-roster-item" style="display: flex; align-items: center; justify-content: flex-start; padding: 14px 20px; gap: 25px; flex-wrap: wrap;">
-                        <div class="sched-roster-time" style="font-family: inherit; font-weight: 600; font-size: 0.95rem; color: var(--text-muted); flex: 0 0 110px; text-align: left; min-width: 110px;">${escHtml(shift)}</div>
-                        <div class="sched-roster-emp" style="display: flex; align-items: center; gap: 12px; flex: 0 1 auto; min-width: 0;">
-                          ${avatarHtml}
-                          <div class="sched-roster-emp-meta" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                            <span class="sched-roster-name" style="font-weight: 600;">${escHtml(r.employee)}</span>
-                            <span class="role-badge ${info.roleClass}">${escHtml(info.role)}</span>
-                          </div>
-                        </div>
-                        <div class="sched-roster-actions" style="display: flex; align-items: center; justify-content: flex-start; gap: 15px; flex: 0 0 auto; min-width: fit-content; flex-shrink: 0;">
-                          <div class="status-indicator ${info.isClockedIn ? 'clocked-in' : 'scheduled'}" style="display: flex; align-items: center; gap: 10px; font-size: 0.8rem; font-weight: 600; white-space: nowrap; flex-shrink: 0;">
-                            <span class="status-dot"></span>
-                            <span>${info.isClockedIn ? 'Clocked In' : 'Scheduled'}</span>
-                          </div>
-                          ${swapBtn}
-                        </div>
-                      </div>
-                    `;
-                      })
-                      .join('')
-                  : `<div style="text-align: center; color: var(--text-muted); padding: 30px; background: var(--surface); border-radius: 10px; border: 1px dashed var(--border);">No employees scheduled for this day.</div>`;
-
-              return `
-                <div class="sched-day-roster-pane ${isPaneHidden}" data-pane-day-idx="${dayIdx}" data-sched-id="${sched.id}">
-                  <div style="font-size: 0.95rem; color: var(--text-muted); margin-bottom: 12px; font-weight: 600;">
-                    ${escHtml(h)} | ${dayEmployees.length} Employees Scheduled
-                  </div>
-                  <div style="display: flex; flex-direction: column; gap: 10px;">
-                    ${listItemsHtml}
-                  </div>
-                </div>
-              `;
-            })
-            .join('');
-
-          contentHtml = `
-            <div class="schedule-day-tabs">
-              ${dayTabsHtml}
-            </div>
-            <div class="sched-day-rosters">
-              ${rostersHtml}
-            </div>
-            <div class="schedule-desktop-table" style="display: none;">
-              <div class="sched-table-scroll">
-                <table class="data-table schedule-full-table">
-                  <thead>
-                    <tr><th>Employee</th>${headersHtml}<th>Total</th></tr>
-                  </thead>
-                  <tbody>
-                    ${rowsHtml}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          `;
-        } catch (e) {
-          console.error(e);
-          contentHtml = `<div style="white-space:pre-wrap;line-height:1.5;">${escHtml(sched.content)}</div>`;
-        }
-      } else {
-        contentHtml = `<div style="white-space:pre-wrap;line-height:1.5;">${escHtml(sched.content)}</div>`;
-      }
-
-      const canEdit = canEditSchedules();
-      const editBtn = canEdit
-        ? `<button class="sched-action-btn sched-action-btn--ghost btn-edit-schedule" data-id="${sched.id}" data-status="${sched.status || 'published'}" data-publish-at="${sched.publish_at || ''}" data-content="${encodeURIComponent(sched.content)}">Edit</button>`
-        : '';
-      const publishBtn =
-        canEdit && isPending
-          ? `<button class="sched-action-btn sched-action-btn--publish btn-publish-schedule" data-id="${sched.id}">Publish / Go Live</button>`
-          : '';
-      const deleteBtn = canEdit
-        ? `<button class="sched-action-btn sched-action-btn--danger btn-delete-schedule" data-id="${sched.id}">Delete</button>`
-        : '';
-
-      const scheduledPublishText =
-        isPending && sched.publish_at
-          ? ` · Auto-publishes ${new Date(sched.publish_at).toLocaleString('en-US', {
-              timeZone: 'America/Chicago',
-              month: 'short',
-              day: 'numeric',
-              hour: 'numeric',
-              minute: '2-digit',
-            })}`
-          : '';
-      const statusLabel = isPending
-        ? `<span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;"><span style="background:rgba(243,156,18,0.15);color:#f39c12;border:1px solid #f39c12;padding:2px 10px;border-radius:12px;font-weight:bold;font-size:0.7rem;text-transform:uppercase;letter-spacing:0.5px;">Pending · Not live</span><span>Draft created ${time}${scheduledPublishText}</span></span>`
-        : `<span>Posted on ${time}</span>`;
-
-      div.innerHTML = `<div style="color:var(--text-muted);font-size:0.85rem;margin-bottom:15px;border-bottom:1px solid var(--border);padding-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        ${statusLabel}<div style="display:flex;gap:8px;flex-wrap:wrap;">${publishBtn}${editBtn}${deleteBtn}</div></div>${contentHtml}`;
-
-      scheduleList.appendChild(div);
-    });
-
-    // Bind click handlers for roster day tabs
-    document.querySelectorAll('.sched-day-tab').forEach((tab) => {
-      tab.addEventListener('click', (e) => {
-        const tabEl = e.currentTarget;
-        const dayIdx = parseInt(tabEl.dataset.dayIdx);
-        const schedId = tabEl.dataset.schedId;
-
-        // Deactivate all sibling tabs for this schedule card
-        document.querySelectorAll(`.sched-day-tab[data-sched-id="${schedId}"]`).forEach((t) => {
-          t.classList.remove('active');
-        });
-        tabEl.classList.add('active');
-
-        // Hide all panes for this schedule card and show the selected pane
-        document
-          .querySelectorAll(`.sched-day-roster-pane[data-sched-id="${schedId}"]`)
-          .forEach((p) => {
-            p.classList.add('hidden');
-          });
-        const activePane = document.querySelector(
-          `.sched-day-roster-pane[data-sched-id="${schedId}"][data-pane-day-idx="${dayIdx}"]`,
-        );
-        if (activePane) {
-          activePane.classList.remove('hidden');
-        }
-      });
-    });
+    weeks = (schedulesRes.data || [])
+      .filter((s) => state.managerLoggedIn || s.status !== 'pending')
+      .map(toWeek)
+      .sort((a, b) => a.start - b.start);
+    renderWeek();
   } catch (e) {
-    scheduleList.innerHTML =
-      '<div style="background:var(--card);padding:30px;border-radius:15px;text-align:center;color:var(--danger);">Failed to load schedules.</div>';
+    console.error('Failed to load schedules:', e);
+    scheduleList.innerHTML = '<p class="sc-message sc-message--error">Failed to load schedules.</p>';
   }
 }
 
@@ -767,6 +507,22 @@ export function init() {
 
   if (btnPrintSchedule) btnPrintSchedule.addEventListener('click', () => printPage());
 
+  document.getElementById('btn-schedule-prev')?.addEventListener('click', () => stepWeek(-1));
+  document.getElementById('btn-schedule-next')?.addEventListener('click', () => stepWeek(1));
+  document.getElementById('schedule-week-select')?.addEventListener('change', (e) => {
+    chosenWeekId = e.target.value;
+    renderWeek();
+  });
+
+  const editorTitle = document.getElementById('schedule-editor-title');
+  function closeEditor() {
+    state.editingScheduleId = null;
+    state.editingScheduleStatus = null;
+    state.editingScheduleOriginalContent = null;
+    if (postScheduleSection) postScheduleSection.classList.add('hidden');
+  }
+  document.getElementById('btn-cancel-schedule')?.addEventListener('click', closeEditor);
+
   if (btnScheduleManagerLogin) {
     btnScheduleManagerLogin.addEventListener('click', () => {
       if (scheduleManagerAuth) scheduleManagerAuth.classList.toggle('hidden');
@@ -779,6 +535,7 @@ export function init() {
       state.editingScheduleStatus = null;
       state.editingScheduleOriginalContent = null;
       if (btnSubmitSchedule) btnSubmitSchedule.textContent = 'Save Draft';
+      if (editorTitle) editorTitle.textContent = 'New week';
       if (scheduleWeekRange) scheduleWeekRange.value = '';
       if (schedulePublishAt) schedulePublishAt.value = '';
       if (scheduleAutopublishRow) scheduleAutopublishRow.classList.remove('hidden');
@@ -999,11 +756,8 @@ export function init() {
                   ? 'Schedule updated!'
                   : 'No changes to save.',
           );
-        state.editingScheduleId = null;
-        state.editingScheduleStatus = null;
-        state.editingScheduleOriginalContent = null;
-        if (postScheduleSection) postScheduleSection.classList.add('hidden');
-        loadSchedules();
+        closeEditor();
+        loadSchedules(savedScheduleId);
       } catch (err) {
         showToast('Failed to save schedule.', 'error');
       } finally {
@@ -1023,7 +777,9 @@ export function init() {
         showToast("Your role can view schedules but can't change them.", 'error');
         return;
       }
-      if (e.target.classList.contains('btn-edit-schedule')) {
+      if (e.target.classList.contains('btn-print-week')) {
+        printPage();
+      } else if (e.target.classList.contains('btn-edit-schedule')) {
         state.editingScheduleId = e.target.dataset.id;
         state.editingScheduleStatus = e.target.dataset.status || 'published';
         state.editingScheduleOriginalContent = null;
@@ -1055,6 +811,8 @@ export function init() {
           if (btnSubmitSchedule)
             btnSubmitSchedule.textContent =
               state.editingScheduleStatus === 'pending' ? 'Save Draft' : 'Save Changes';
+          if (editorTitle)
+            editorTitle.textContent = `Editing ${formatWeekTitle(parsed.weekRange)}`;
           if (postScheduleSection) {
             postScheduleSection.classList.remove('hidden');
             postScheduleSection.scrollIntoView({ behavior: 'smooth' });
@@ -1162,6 +920,10 @@ export function init() {
         if (modalShiftSwap) {
           modalShiftSwap.dataset.originator = emp;
           modalShiftSwap.dataset.week = week;
+          modalShiftSwap.dataset.date = e.target.dataset.date || '';
+          // The button sits on one day's shift, so say which one.
+          const swapDetails = document.getElementById('swap-details');
+          if (swapDetails) swapDetails.value = `My shift ${e.target.dataset.shift}`;
           modalShiftSwap.classList.remove('hidden');
         }
       }
@@ -1195,7 +957,7 @@ export function init() {
           {
             original_user_id: (state.currentPortalEmployee || state.currentUser || state.currentManager)?.id,
             target_user_id: targetUser?.id ?? null,
-            shift_date: new Date().toISOString().split('T')[0],
+            shift_date: modalShiftSwap?.dataset.date || chicagoToday(),
             week_range: modalShiftSwap?.dataset.week || null,
             details,
             status: 'Pending',
