@@ -1,11 +1,31 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { SYSTEM_AUTO_SWEEP_LABEL, TZ } from '../_shared/schedule.mjs';
+import {
+  SYSTEM_AUTO_SWEEP_LABEL,
+  TZ,
+  findShiftForUser,
+  parseShift,
+  formatShiftMins,
+} from '../_shared/schedule.mjs';
+import { notifyManagers } from '../_shared/push.mjs';
 import {
   assertWebhookSecret,
   getTelegramBotToken,
   getTelegramChatId,
 } from '../_shared/secrets.mjs';
+
+const LATE_MINUTES = 5;
+const CLOCK_IN_ACTIONS = ['IN', 'CLOCK_IN'];
+const CLOCK_OUT_ACTIONS = ['OUT', 'CLOCK_OUT'];
+
+/** Minutes after midnight, Chicago time. */
+function chicagoMinutes(d: Date) {
+  const [h, m] = d
+    .toLocaleTimeString('en-US', { timeZone: TZ, hour12: false, hour: '2-digit', minute: '2-digit' })
+    .split(':')
+    .map(Number);
+  return (h % 24) * 60 + m;
+}
 
 const ACTION_LABELS: Record<string, string> = {
   IN: 'clocked IN',
@@ -116,6 +136,35 @@ Deno.serve(async (req: Request) => {
     const message = isAutoSweep
       ? `${name} was auto clocked OUT at ${time} on ${dateLabel} (${SYSTEM_AUTO_SWEEP_LABEL})`
       : `${name} ${ACTION_LABELS[action]} at ${time} on ${dateLabel}`;
+
+    // Push to management's phones for clock-ins and clock-outs. A clock-in
+    // 5+ minutes after the scheduled start is flagged as late.
+    if (CLOCK_IN_ACTIONS.includes(action) || CLOCK_OUT_ACTIONS.includes(action)) {
+      let pushBody = message;
+      let late = false;
+      if (CLOCK_IN_ACTIONS.includes(action) && name !== 'Unknown Employee') {
+        const { data: scheds } = await supabase
+          .from('schedules')
+          .select('content')
+          .neq('status', 'pending')
+          .order('created_at', { ascending: false })
+          .limit(10);
+        const shift = parseShift(findShiftForUser(scheds ?? [], name, stampDate, TZ));
+        if (shift) {
+          const minsLate = chicagoMinutes(stampDate) - shift.s;
+          if (minsLate >= LATE_MINUTES && minsLate < 12 * 60) {
+            late = true;
+            pushBody = `${message} — ${minsLate} min late (shift started ${formatShiftMins(shift.s)})`;
+          }
+        }
+      }
+      await notifyManagers(
+        supabase,
+        late ? 'Late clock-in' : CLOCK_IN_ACTIONS.includes(action) ? 'Clock-in' : 'Clock-out',
+        pushBody,
+        { type: late ? 'late_clock_in' : 'punch', action },
+      );
+    }
 
     const res = await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendMessage`, {
       method: 'POST',

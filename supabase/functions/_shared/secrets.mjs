@@ -4,7 +4,8 @@
 // Supabase (Edge Functions -> Secrets). Never commit a bot token here; this
 // repo is public.
 
-const LEGACY_CHAT = '-5595038862';
+// The LHC group became a supergroup, which gave it this new chat ID.
+const LEGACY_CHAT = '-1005643621469';
 const LEGACY_SECRET = 'lcw-punch-notify-2026';
 
 export function getTelegramBotToken() {

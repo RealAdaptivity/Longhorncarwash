@@ -11,6 +11,11 @@ import {
   getTelegramBotToken,
   getTelegramChatId,
 } from '../_shared/secrets.mjs';
+import { notifyManagers } from '../_shared/push.mjs';
+
+// Management's phones get a push once someone is this many minutes late
+// with no clock-in. (The Telegram group alert still goes at 3 minutes.)
+const MANAGER_LATE_MINUTES = 5;
 
 function nowCT() {
   const s = new Date().toLocaleString('en-US', {
@@ -121,6 +126,28 @@ Deno.serve(async (req: Request) => {
           await sb.from('notifications_sent').insert({
             user_id: user.id,
             notification_type: 'late_clock_in',
+            shift_date: date,
+          });
+          sentSet.add(k);
+        }
+      }
+
+      if (
+        mins >= shift.s + MANAGER_LATE_MINUTES &&
+        mins < Math.min(shift.e, 24 * 60) &&
+        !clockedInForShift
+      ) {
+        const k = `${user.id}:late_manager_push`;
+        if (!sentSet.has(k)) {
+          await notifyManagers(
+            sb,
+            'Employee late',
+            `${user.name} is ${mins - shift.s} min late and hasn't clocked in (shift started ${formatShiftMins(shift.s)})`,
+            { type: 'late_no_clock_in' },
+          );
+          await sb.from('notifications_sent').insert({
+            user_id: user.id,
+            notification_type: 'late_manager_push',
             shift_date: date,
           });
           sentSet.add(k);
