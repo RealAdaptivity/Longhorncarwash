@@ -1260,6 +1260,20 @@
                     <b>PTO</b> on the schedule, approving a PTO request, or adding it above. Tap ✕ on a day to give it
                     back.</div>
                 </div>
+                <div id="edit-employee-pin-wrap" style="margin-top: 12px;">
+                  <label for="edit-employee-pin"
+                    style="display: block; font-size: 0.8rem; color: var(--text-muted); margin-bottom: 5px;">Change
+                    PIN <span style="font-weight: normal;">(works right away and signs them out everywhere
+                      else)</span></label>
+                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <input type="text" id="edit-employee-pin" class="input-field" inputmode="numeric" maxlength="4"
+                      style="flex: 1; min-width: 150px; max-width: 220px; margin: 0;" placeholder="New 4-digit PIN"
+                      autocomplete="off" />
+                    <button id="btn-set-employee-pin" class="btn-primary" type="button"
+                      style="padding: 10px 16px; border-radius: 8px; border: none; cursor: pointer;">Set New
+                      PIN</button>
+                  </div>
+                </div>
                 <div id="edit-employee-password-wrap" class="hidden" style="margin-top: 12px;">
                   <label
                     style="display: block; font-size: 0.8rem; color: var(--text-muted); margin-bottom: 5px;">Manager
