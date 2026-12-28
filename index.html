@@ -24,8 +24,8 @@
   <link rel="apple-touch-icon" href="app_icon_longhorn_1777337011552.png">
   <meta name="theme-color" content="#a93b2f">
 
-  <link rel="stylesheet" href="index.css?v=6" />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="index.css?v=7" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 
@@ -1697,102 +1697,83 @@
 
       <!-- SCHEDULE VIEW -->
       <section id="view-schedule" class="view">
-        <div style="width: 100%">
-          <div class="dash-header">
-            <h2>Weekly Schedules</h2>
-            <div style="display: flex; gap: 10px;">
-              <button id="btn-print-schedule" class="sched-action-btn sched-action-btn--ghost sched-action-btn--lg">
-                Print Schedule
+        <div class="sc-page">
+          <header class="sc-head">
+            <div class="sc-week">
+              <button type="button" id="btn-schedule-prev" class="sc-arrow" aria-label="Previous week" disabled>
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7" /></svg>
               </button>
-              <button id="btn-show-post-schedule" class="sched-action-btn sched-action-btn--primary sched-action-btn--lg hidden">Post
-                Schedule</button>
+              <div class="sc-week-pick">
+                <h2 id="schedule-week-title">Schedule</h2>
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+                <select id="schedule-week-select" aria-label="Choose a week" disabled></select>
+              </div>
+              <button type="button" id="btn-schedule-next" class="sc-arrow" aria-label="Next week" disabled>
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+              </button>
             </div>
-          </div>
+            <div class="sc-actions">
+              <button type="button" id="btn-print-schedule" class="sc-btn">Print</button>
+              <button type="button" id="btn-show-post-schedule" class="sc-btn sc-btn--solid hidden">Post
+                schedule</button>
+            </div>
+          </header>
 
-          <div id="post-schedule-section" class="hidden"
-            style="margin-bottom: 20px; background: var(--card); padding: 20px; border-radius: 12px; border: 1px solid var(--border); overflow-x: auto;">
-            <h3 style="margin-bottom: 15px;">Create Weekly Schedule</h3>
-            <div style="display: flex; gap: 10px; margin-bottom: 15px; align-items: center; flex-wrap: wrap;">
+          <div id="post-schedule-section" class="sc-editor hidden">
+            <h3 id="schedule-editor-title">New week</h3>
+            <div class="sc-editor-row">
               <input type="text" id="schedule-week-range" placeholder="e.g. 4/28 - 5/4" class="input-field"
-                style="max-width: 250px; margin-bottom: 0;" />
-              <button id="btn-autofill-previous-week" class="btn-ghost"
-                style="padding: 10px 15px; border-radius: 8px; border: 1px solid var(--border); cursor: pointer;">
-                Auto-Fill Previous Week
-              </button>
+                aria-label="Week dates" />
+              <button type="button" id="btn-autofill-previous-week" class="sc-btn">Auto-Fill Previous Week</button>
+              <button type="button" id="btn-load-schedule-template" class="sc-btn">Load Template</button>
             </div>
-            <div id="schedule-autopublish-row"
-              style="display: flex; gap: 10px; margin-bottom: 15px; align-items: center; flex-wrap: wrap;">
-              <label style="font-size: 0.85rem; color: var(--text-muted); font-weight: 600;">Auto-publish at
-                (optional)</label>
-              <input type="datetime-local" id="schedule-publish-at" class="input-field"
-                style="max-width: 250px; margin-bottom: 0;" />
-              <span style="font-size: 0.8rem; color: var(--text-muted);">Leave blank to publish manually. The draft
-                goes live automatically at this time.</span>
+            <div id="schedule-autopublish-row" class="sc-editor-row">
+              <label for="schedule-publish-at">Auto-publish at (optional)</label>
+              <input type="datetime-local" id="schedule-publish-at" class="input-field" />
+              <span class="sc-hint">Leave blank to publish manually. The draft goes live automatically at this
+                time.</span>
             </div>
-            <p style="font-size: 0.8rem; color: var(--text-muted); margin: 0 0 10px 0;">Type <b
-                style="color: #2980b9;">PTO</b> in an employee's day to give them a paid day off — it uses one of their
-              PTO days when the schedule is saved. Planned PTO needs 2 weeks' notice; sick and rain days don't. Keep the dates in the day headers (e.g. Wed 1/6) so PTO lands on the
-              right day.</p>
-            <table class="data-table" id="schedule-editor-table" style="min-width: 800px;">
-              <thead>
-                <tr>
-                  <th style="width: 150px;">Employee</th>
-                  <th><input type="text" class="input-field schedule-header-input" value="Wed"
-                      style="padding: 5px; text-align: center; font-weight: bold; margin-bottom: 0;"></th>
-                  <th><input type="text" class="input-field schedule-header-input" value="Thu"
-                      style="padding: 5px; text-align: center; font-weight: bold; margin-bottom: 0;"></th>
-                  <th><input type="text" class="input-field schedule-header-input" value="Fri"
-                      style="padding: 5px; text-align: center; font-weight: bold; margin-bottom: 0;"></th>
-                  <th><input type="text" class="input-field schedule-header-input" value="Sat"
-                      style="padding: 5px; text-align: center; font-weight: bold; margin-bottom: 0;"></th>
-                  <th><input type="text" class="input-field schedule-header-input" value="Sun"
-                      style="padding: 5px; text-align: center; font-weight: bold; margin-bottom: 0;"></th>
-                  <th><input type="text" class="input-field schedule-header-input" value="Mon"
-                      style="padding: 5px; text-align: center; font-weight: bold; margin-bottom: 0;"></th>
-                  <th><input type="text" class="input-field schedule-header-input" value="Tue"
-                      style="padding: 5px; text-align: center; font-weight: bold; margin-bottom: 0;"></th>
-                  <th style="width: 80px;">Total</th>
-                </tr>
-              </thead>
-              <tbody id="schedule-editor-body">
-                <!-- Generated by JS -->
-              </tbody>
-            </table>
-            <div style="display: flex; gap: 10px; margin-top: 15px;">
-              <button id="btn-submit-schedule" class="btn-success"
-                style="padding: 10px 20px; border-radius: 8px; border: none; cursor: pointer;">Post Schedule</button>
-              <button id="btn-save-schedule-template" class="btn-ghost"
-                style="padding: 10px 20px; border: 1px solid var(--border); border-radius: 8px;">Save as
-                Template</button>
-              <button id="btn-load-schedule-template" class="btn-ghost"
-                style="padding: 10px 20px; border: 1px solid var(--border); border-radius: 8px;">Load Template</button>
+            <p class="sc-hint">Type <b>PTO</b> in an employee's day to give them a paid day off. It uses one of their
+              PTO days when the schedule is saved. Planned PTO needs 2 weeks' notice; sick and rain days don't. Keep the
+              dates in the day headers (e.g. Wed 1/6) so PTO lands on the right day.</p>
+            <div class="sc-editor-scroll">
+              <table class="data-table" id="schedule-editor-table">
+                <thead>
+                  <tr>
+                    <th>Employee</th>
+                    <th><input type="text" class="input-field schedule-header-input" value="Wed" aria-label="Day 1 heading"></th>
+                    <th><input type="text" class="input-field schedule-header-input" value="Thu" aria-label="Day 2 heading"></th>
+                    <th><input type="text" class="input-field schedule-header-input" value="Fri" aria-label="Day 3 heading"></th>
+                    <th><input type="text" class="input-field schedule-header-input" value="Sat" aria-label="Day 4 heading"></th>
+                    <th><input type="text" class="input-field schedule-header-input" value="Sun" aria-label="Day 5 heading"></th>
+                    <th><input type="text" class="input-field schedule-header-input" value="Mon" aria-label="Day 6 heading"></th>
+                    <th><input type="text" class="input-field schedule-header-input" value="Tue" aria-label="Day 7 heading"></th>
+                    <th>Hours</th>
+                  </tr>
+                </thead>
+                <tbody id="schedule-editor-body">
+                  <!-- Generated by JS -->
+                </tbody>
+              </table>
+            </div>
+            <div class="sc-editor-row sc-editor-foot">
+              <button type="button" id="btn-submit-schedule" class="sc-btn sc-btn--solid">Save Draft</button>
+              <button type="button" id="btn-save-schedule-template" class="sc-btn">Save as Template</button>
+              <button type="button" id="btn-cancel-schedule" class="sc-btn">Cancel</button>
             </div>
           </div>
 
-          <div id="schedule-selector"
-            style="display: flex; gap: 10px; margin-bottom: 25px; flex-wrap: wrap; justify-content: center;">
-            <!-- Buttons for each schedule will be injected here -->
+          <div id="schedule-list">
+            <p class="sc-message">Loading schedules...</p>
           </div>
 
-          <div id="schedule-list" style="display: flex; flex-direction: column; gap: 20px; flex: 1;">
-            <div
-              style="background: var(--card); padding: 30px; border-radius: 15px; text-align: center; color: var(--text-muted);">
-              Loading schedules...
-            </div>
-          </div>
-
-          <div style="text-align: center; margin-top: 40px; border-top: 1px solid var(--border); padding-top: 20px;">
-            <button id="btn-schedule-manager-login" class="btn-ghost"
-              style="border: none; padding: 10px; cursor: pointer;">Manager Login to Post Schedules</button>
-
-            <div id="schedule-manager-auth" class="hidden"
-              style="margin-top: 15px; max-width: 300px; margin-left: auto; margin-right: auto; text-align: left;">
-              <input type="text" id="schedule-manager-username" placeholder="Manager Username" class="input-field"
-                style="margin-bottom: 10px;" />
-              <input type="password" id="schedule-manager-password" placeholder="Password" class="input-field"
-                style="margin-bottom: 10px;" />
-              <button id="btn-schedule-login-submit" class="btn-primary"
-                style="width: 100%; padding: 10px; border-radius: 8px;">Login</button>
+          <div class="sc-login">
+            <button type="button" id="btn-schedule-manager-login" class="sc-btn">Manager login to post
+              schedules</button>
+            <div id="schedule-manager-auth" class="hidden">
+              <input type="text" id="schedule-manager-username" placeholder="Manager Username" class="input-field" />
+              <input type="password" id="schedule-manager-password" placeholder="Password" class="input-field" />
+              <button type="button" id="btn-schedule-login-submit" class="sc-btn sc-btn--solid">Login</button>
             </div>
           </div>
         </div>
@@ -1935,7 +1916,7 @@
         <div class="modal-content" style="width: 450px;">
           <h3>Request Shift Swap</h3>
           <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 20px;">Select a teammate to request a
-            swap with for this week.</p>
+            swap with. Your shift is filled in below; add which of theirs you want.</p>
 
           <div style="margin-bottom: 20px;">
             <label

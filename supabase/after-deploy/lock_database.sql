@@ -1,4 +1,5 @@
 -- Server-checked sign-in, step 2 of 2: turn off the old open access.
+-- Run on the live database on 2026-12-28.
 --
 -- RUN BY HAND, ONLY ONCE THE NEW SIGN-IN IS LIVE ON THE WEBSITE. Kept out of
 -- migrations/ so nothing applies it automatically. Pages still running

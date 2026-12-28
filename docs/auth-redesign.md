@@ -3,7 +3,7 @@
 > **Status:** built, with the database checking sign-ins and issuing its own
 > tokens instead of the JWT approach below. See
 > `supabase/migrations/20261229_staff_sessions.sql` (applied), `modules/session.js`,
-> and `supabase/after-deploy/lock_database.sql` (run once the site is live).
+> and `supabase/after-deploy/lock_database.sql` (run on the live database on 2026-12-28).
 
 
 ## Background — the current model
