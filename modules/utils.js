@@ -1007,7 +1007,50 @@ export async function fetchAllRows(buildQuery, pageSize = 1000) {
 }
 
 // --- CSV Download Helper ---
+/**
+ * Inside the Longhorn iPhone/Android app the page runs in a web view that
+ * can't save downloads or print, so the app sets window.LCW_NATIVE and does
+ * those natively (share sheet / print dialog). Older app builds don't set it.
+ */
+export function nativeApp() {
+  return window.ReactNativeWebView && window.LCW_NATIVE ? window.LCW_NATIVE : null;
+}
+
+/** Hands a text file to the app's share sheet. Returns false outside the app. */
+export function saveFileInApp(content, filename, mimeType) {
+  const app = nativeApp();
+  if (!app || !app.saveFile) return false;
+  window.ReactNativeWebView.postMessage(
+    JSON.stringify({ type: 'save_file', filename, mimeType, content: String(content) }),
+  );
+  return true;
+}
+
+/**
+ * Prints the current page: window.print() in a browser; in the app, a script-free
+ * copy of the page goes to the native print dialog (print CSS still applies).
+ */
+export function printPage() {
+  const app = nativeApp();
+  if (!app || !app.print) {
+    window.print();
+    return;
+  }
+  const doc = document.documentElement.cloneNode(true);
+  doc.querySelectorAll('script, iframe, noscript').forEach((el) => el.remove());
+  const head = doc.querySelector('head');
+  if (head) {
+    const base = document.createElement('base');
+    base.href = location.href;
+    head.insertBefore(base, head.firstChild);
+  }
+  window.ReactNativeWebView.postMessage(
+    JSON.stringify({ type: 'print', html: '<!DOCTYPE html>' + doc.outerHTML }),
+  );
+}
+
 export function downloadCsv(csvContent, filename) {
+  if (saveFileInApp(csvContent, filename, 'text/csv')) return;
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const link = document.createElement('a');
   const url = URL.createObjectURL(blob);
