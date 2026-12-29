@@ -8,11 +8,7 @@ import {
   formatShiftMins,
 } from '../_shared/schedule.mjs';
 import { notifyManagers } from '../_shared/push.mjs';
-import {
-  assertWebhookSecret,
-  getTelegramBotToken,
-  getTelegramChatId,
-} from '../_shared/secrets.mjs';
+import { assertWebhookSecret, sendTelegram } from '../_shared/secrets.mjs';
 
 const LATE_MINUTES = 5;
 const CLOCK_IN_ACTIONS = ['IN', 'CLOCK_IN'];
@@ -37,7 +33,7 @@ const ACTION_LABELS: Record<string, string> = {
 };
 
 Deno.serve(async (req: Request) => {
-  if (!assertWebhookSecret(req)) {
+  if (!(await assertWebhookSecret(req))) {
     return new Response('Unauthorized', { status: 401 });
   }
 
@@ -180,17 +176,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const res = await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: getTelegramChatId(), text: message }),
-    });
-
-    if (!res.ok) {
-      const err = await res.text();
-      console.error('Telegram error:', err);
-      return new Response('Telegram error', { status: 500 });
-    }
+    if (!(await sendTelegram(message))) return new Response('Telegram error', { status: 500 });
 
     return new Response('OK', { status: 200 });
   } catch (err) {

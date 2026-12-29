@@ -1,10 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import {
-  assertWebhookSecret,
-  getTelegramBotToken,
-  getTelegramChatId,
-} from '../_shared/secrets.mjs';
+import { assertWebhookSecret, sendTelegram } from '../_shared/secrets.mjs';
 import { getStoreCloseHour, TZ } from '../_shared/sweep.mjs';
 
 const OPEN_ACTIONS = ['IN', 'END_LUNCH', 'CLOCK_IN', 'START_LUNCH'];
@@ -17,16 +13,8 @@ function nowChicagoParts(now = new Date()) {
   return { date, hour, minute };
 }
 
-async function tg(msg: string) {
-  await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: getTelegramChatId(), text: msg }),
-  });
-}
-
 Deno.serve(async (req: Request) => {
-  if (!assertWebhookSecret(req)) return new Response('Unauthorized', { status: 401 });
+  if (!(await assertWebhookSecret(req))) return new Response('Unauthorized', { status: 401 });
 
   const sb = createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '');
 
@@ -96,12 +84,16 @@ Deno.serve(async (req: Request) => {
       day: 'numeric',
     });
     const closeLabel = closeHour === 18 ? '6:00 PM' : '8:00 PM';
+    let posted;
     if (stillIn.length) {
       const lines = stillIn.map((s) => `${s.name} (in ${s.inAt})`).join(', ');
-      await tg(`Longhorn Car Wash close check (${dateLabel} ${closeLabel}): still clocked in -> ${lines}`);
+      posted = await sendTelegram(`Longhorn Car Wash close check (${dateLabel} ${closeLabel}): still clocked in -> ${lines}`);
     } else {
-      await tg(`Longhorn Car Wash close check (${dateLabel} ${closeLabel}): all employees clocked out.`);
+      posted = await sendTelegram(`Longhorn Car Wash close check (${dateLabel} ${closeLabel}): all employees clocked out.`);
     }
+
+    // Not marked as sent, so the next run in this hour tries again.
+    if (!posted) return new Response('Telegram error', { status: 500 });
 
     await sb.from('settings').upsert({ id: sentKey, value: now.toISOString() });
 

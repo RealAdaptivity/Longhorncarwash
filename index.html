@@ -26,7 +26,7 @@
 
   <link rel="stylesheet" href="index.css?v=8" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="vendor/chart-4.6.4.min.js"></script>
 </head>
 
 <body>
@@ -1071,7 +1071,7 @@
                       </div>
                     </div>
                     <div style="display: flex; gap: 10px; align-items: center;">
-                      <input type="text" id="wifi-ip-input" class="input-field" placeholder="e.g. 192.168.1.1"
+                      <input type="text" id="wifi-ip-input" class="input-field" placeholder="Shop's public IP"
                         style="max-width: 200px; margin-bottom: 0;" />
                       <button id="btn-get-current-ip" class="btn-ghost"
                         style="padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border);">Set to Current
@@ -2032,7 +2032,7 @@
   </div>
 
   <!-- Scripts -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="vendor/supabase-js-2.121.0.js"></script>
   <script src="supabaseConfig.js"></script>
   <script type="module" src="renderer.js"></script>
 

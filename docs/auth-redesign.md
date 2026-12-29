@@ -4,6 +4,10 @@
 > tokens instead of the JWT approach below. See
 > `supabase/migrations/20261229_staff_sessions.sql` (applied), `modules/session.js`,
 > and `supabase/after-deploy/lock_database.sql` (run on the live database on 2026-12-28).
+> Readable PINs and passwords were cleared and the public alert code was replaced
+> the same night: `20261230_credentials_hashed_only.sql` and
+> `20261230_alert_secret.sql` (both applied, after the edge functions were
+> deployed).
 
 
 ## Background — the current model

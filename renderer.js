@@ -68,8 +68,12 @@ export function switchView(view) {
     viewTimeclock.classList.add('active');
     navTimeclock.classList.add('active');
     resetTimeclockState();
-    const _savedSession = localStorage.getItem('lcw_web_user');
-    const _savedUser = _savedSession ? JSON.parse(_savedSession) : null;
+    let _savedUser = null;
+    try {
+      _savedUser = JSON.parse(localStorage.getItem('lcw_web_user'));
+    } catch {
+      /* damaged: treat as signed out */
+    }
     if (!_savedUser || _savedUser.role === 'Employee') logoutManager();
     logoutEmployeePortal();
   } else if (view === 'manager') {

@@ -6,7 +6,7 @@ import globals from 'globals';
 // ignored here.
 export default [
   {
-    ignores: ['node_modules/**', 'mobile/**', 'supabase/**', 'logo.png'],
+    ignores: ['node_modules/**', 'mobile/**', 'supabase/**', 'vendor/**', 'logo.png'],
   },
 
   js.configs.recommended,

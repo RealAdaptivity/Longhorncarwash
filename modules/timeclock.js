@@ -1206,7 +1206,7 @@ export function init() {
     await state.settingsReady;
     if (!state.WIFI_LOCK_ENABLED) return true;
     try {
-      const res = await fetch('https://api.ipify.org?format=json');
+      const res = await fetch('https://api4.ipify.org?format=json');
       const data = await res.json();
       if (data && data.ip && state.WIFI_IP_ADDRESS) {
         if (data.ip.trim() === state.WIFI_IP_ADDRESS.trim()) return true;

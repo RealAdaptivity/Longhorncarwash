@@ -1,12 +1,14 @@
 // Bumping this name forces the activate handler below to purge every older
 // cache (including any that captured a broken/blank index.html during a deploy).
-const CACHE_NAME = 'longhorn-timeclock-v10';
+const CACHE_NAME = 'longhorn-timeclock-v11';
 const CORE_ASSETS = [
   './',
   './index.html',
   './index.css',
   './renderer.js',
   './supabaseConfig.js',
+  './vendor/supabase-js-2.121.0.js',
+  './vendor/chart-4.6.4.min.js',
   './manifest.json',
 ];
 

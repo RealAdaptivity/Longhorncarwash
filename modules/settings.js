@@ -493,7 +493,7 @@ export function init() {
     btnGetCurrentIp.addEventListener('click', async () => {
       try {
         showToast('Fetching your IP address...', 'success');
-        const res = await fetch('https://api.ipify.org?format=json');
+        const res = await fetch('https://api4.ipify.org?format=json');
         const data = await res.json();
         if (data && data.ip) {
           if (wifiIpInput) wifiIpInput.value = data.ip;
@@ -513,6 +513,15 @@ export function init() {
       const ip = (wifiIpInput ? wifiIpInput.value : '').trim();
       if (!ip) {
         showToast('Please enter an IP address.', 'error');
+        return;
+      }
+      // Punches are compared with the shop's public address, so a private one
+      // like 192.168.1.1 would lock everyone out.
+      if (/^(10|127|192\.168|169\.254|172\.(1[6-9]|2\d|3[01]))\./.test(ip)) {
+        showToast(
+          "That's a private address. Press Set to Current IP while on the shop's WiFi.",
+          'error',
+        );
         return;
       }
       try {

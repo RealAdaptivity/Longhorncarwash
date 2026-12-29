@@ -1370,7 +1370,7 @@ async function setEmployeePin() {
     input.value = '';
     const name = state.employeeMap[userId]?.name || 'this employee';
     showToast(`New PIN saved for ${name}.`);
-    await renewOwnSignIn(userId, pin);
+    await renewOwnSignIn(userId, () => loginWithPin(pin), 'PIN');
     loadTimesheets();
   } catch (err) {
     showToast(serverMessage(err, 'Failed to change the PIN.'), 'error');
@@ -1379,8 +1379,9 @@ async function setEmployeePin() {
   }
 }
 
-// Changing your own PIN ends your sign-in too, so sign in again with the new one.
-async function renewOwnSignIn(userId, pin) {
+// Changing your own PIN or password ends your sign-in too, so sign in again with
+// the new one.
+async function renewOwnSignIn(userId, signIn, what) {
   let saved = null;
   try {
     saved = JSON.parse(localStorage.getItem('lcw_web_user') || 'null');
@@ -1391,9 +1392,9 @@ async function renewOwnSignIn(userId, pin) {
     (key) => state[key]?.id === userId,
   );
   if (!holders.length && saved?.id !== userId) return;
-  const { user } = await loginWithPin(pin).catch(() => ({}));
+  const { user } = await signIn().catch(() => ({}));
   if (!user) {
-    showToast('Your new PIN is saved. Sign out, then sign in with it.', 'warning');
+    showToast(`Your new ${what} is saved. Sign out, then sign in with it.`, 'warning');
     return;
   }
   holders.forEach((key) => {
@@ -2060,6 +2061,13 @@ export function init() {
           showToast('Saved (some optional fields skipped — check Supabase schema)', 'warning');
         } else {
           showToast('Employee details updated!');
+          if (payload.password) {
+            await renewOwnSignIn(
+              state.selectedEmployeeForLogs,
+              () => loginWithPassword(loginName, managerPassword),
+              'password',
+            );
+          }
         }
 
         if (state.employeeMap[state.selectedEmployeeForLogs]) {
