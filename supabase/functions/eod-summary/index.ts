@@ -1,21 +1,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { calcHours } from '../_shared/hours.mjs';
-import {
-  assertWebhookSecret,
-  getTelegramBotToken,
-  getTelegramChatId,
-} from '../_shared/secrets.mjs';
+import { assertWebhookSecret, sendTelegram } from '../_shared/secrets.mjs';
 
 const TZ = 'America/Chicago';
-
-async function tg(msg: string) {
-  await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: getTelegramChatId(), text: msg }),
-  });
-}
 
 function fmtTime(iso: string): string {
   return new Date(iso).toLocaleTimeString('en-US', {
@@ -24,7 +12,7 @@ function fmtTime(iso: string): string {
 }
 
 Deno.serve(async (req: Request) => {
-  if (!assertWebhookSecret(req)) return new Response('Unauthorized', { status: 401 });
+  if (!(await assertWebhookSecret(req))) return new Response('Unauthorized', { status: 401 });
 
   const sb = createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '');
   const today = new Date().toLocaleDateString('en-CA', { timeZone: TZ });
@@ -76,6 +64,6 @@ Deno.serve(async (req: Request) => {
   lines.push(`\nTotal labor: ${totalHours.toFixed(1)} hrs`);
   if (stillIn.length) lines.push(`Still clocked in: ${stillIn.join(', ')}`);
 
-  await tg(lines.join('\n'));
-  return new Response('OK', { status: 200 });
+  const posted = await sendTelegram(lines.join('\n'));
+  return new Response(posted ? 'OK' : 'Telegram error', { status: posted ? 200 : 500 });
 });

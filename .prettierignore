@@ -1,6 +1,7 @@
 node_modules/
 mobile/
 supabase/
+vendor/
 *.min.js
 logo.png
 package-lock.json

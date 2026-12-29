@@ -14,7 +14,7 @@ const PUNCH_ACTIONS = ['IN', 'OUT', 'START_LUNCH', 'END_LUNCH', 'CLOCK_IN', 'CLO
 const OPEN_ACTIONS = ['IN', 'END_LUNCH', 'CLOCK_IN', 'START_LUNCH'];
 
 Deno.serve(async (req: Request) => {
-  if (!assertWebhookSecret(req)) {
+  if (!(await assertWebhookSecret(req))) {
     return new Response('Unauthorized', { status: 401 });
   }
 

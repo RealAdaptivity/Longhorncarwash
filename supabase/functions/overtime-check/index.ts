@@ -1,36 +1,24 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { calcHours } from '../_shared/hours.mjs';
-import {
-  assertWebhookSecret,
-  getTelegramBotToken,
-  getTelegramChatId,
-} from '../_shared/secrets.mjs';
+import { assertWebhookSecret, sendTelegram } from '../_shared/secrets.mjs';
 
 const TZ = 'America/Chicago';
 const OT_THRESHOLD = 36;
 
-async function tg(msg: string) {
-  await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: getTelegramChatId(), text: msg }),
-  });
-}
-
 function getWeekStart(): string {
-  // Week starts on Friday (pay cycle: Fri–Thu)
+  // The pay week runs Wednesday to Tuesday, as on payroll.
   const now = new Date();
   const ct = new Date(now.toLocaleString('en-US', { timeZone: TZ }));
-  const day = ct.getDay(); // 0=Sun, 5=Fri
-  const daysFromFri = (day + 7 - 5) % 7;
+  const day = ct.getDay(); // 0=Sun, 3=Wed
+  const daysFromWed = (day + 7 - 3) % 7;
   const ws = new Date(ct);
-  ws.setDate(ct.getDate() - daysFromFri);
+  ws.setDate(ct.getDate() - daysFromWed);
   return ws.toLocaleDateString('en-CA'); // YYYY-MM-DD
 }
 
 Deno.serve(async (req: Request) => {
-  if (!assertWebhookSecret(req)) return new Response('Unauthorized', { status: 401 });
+  if (!(await assertWebhookSecret(req))) return new Response('Unauthorized', { status: 401 });
 
   const sb = createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '');
   const weekStart = getWeekStart();
@@ -46,7 +34,7 @@ Deno.serve(async (req: Request) => {
     .in('action', ['IN', 'OUT', 'START_LUNCH', 'END_LUNCH', 'CLOCK_IN', 'CLOCK_OUT'])
     .order('created_at', { ascending: true });
 
-  // Only keep logs from this week (Friday onward) in CT
+  // Only keep logs from this week (Wednesday onward) in CT
   const logs = (allLogs ?? []).filter((l: any) =>
     new Date(l.created_at).toLocaleDateString('en-CA', { timeZone: TZ }) >= weekStart
   );
@@ -65,8 +53,8 @@ Deno.serve(async (req: Request) => {
     if (sentSet.has(user.id)) continue;
     const hrs = calcHours(byUser[user.id] ?? []);
     if (hrs >= OT_THRESHOLD) {
-      await tg(`Overtime Alert: ${user.name} has ${hrs.toFixed(1)} hrs this week - approaching overtime`);
-      await sb.from('notifications_sent').insert({
+      const posted = await sendTelegram(`Overtime Alert: ${user.name} has ${hrs.toFixed(1)} hrs this week - approaching overtime`);
+      if (posted) await sb.from('notifications_sent').insert({
         user_id: user.id, notification_type: 'overtime_warning', shift_date: weekStart,
       });
     }

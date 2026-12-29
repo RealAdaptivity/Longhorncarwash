@@ -6,11 +6,7 @@ import {
   parseShift,
   formatShiftMins,
 } from '../_shared/schedule.mjs';
-import {
-  assertWebhookSecret,
-  getTelegramBotToken,
-  getTelegramChatId,
-} from '../_shared/secrets.mjs';
+import { assertWebhookSecret, sendTelegram } from '../_shared/secrets.mjs';
 import { notifyManagers } from '../_shared/push.mjs';
 
 // Management's phones get a push once someone is this many minutes late
@@ -29,20 +25,12 @@ function nowCT() {
   });
   const [dp, tp] = s.split(', ');
   const [mo, dy, yr] = dp.split('/');
-  const [h, m] = tp.split(':').map(Number);
-  return { date: `${yr}-${mo}-${dy}`, mins: h * 60 + m, mo: +mo, dy: +dy, yr: +yr };
-}
-
-async function tg(msg: string) {
-  await fetch(`https://api.telegram.org/bot${getTelegramBotToken()}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: getTelegramChatId(), text: msg }),
-  });
+  const [h, m] = tp.split(':').map(Number); // midnight comes out as 24
+  return { date: `${yr}-${mo}-${dy}`, mins: (h % 24) * 60 + m, mo: +mo, dy: +dy, yr: +yr };
 }
 
 Deno.serve(async (req: Request) => {
-  if (!assertWebhookSecret(req)) {
+  if (!(await assertWebhookSecret(req))) {
     return new Response('Unauthorized', { status: 401 });
   }
   const sb = createClient(
@@ -120,10 +108,11 @@ Deno.serve(async (req: Request) => {
       if (mins >= shift.s + 3 && mins < Math.min(shift.e, 24 * 60) && !clockedInForShift) {
         const k = `${user.id}:late_clock_in`;
         if (!sentSet.has(k)) {
-          await tg(
+          // Not marked as sent if Telegram refused it, so the next run tries again.
+          const posted = await sendTelegram(
             `${user.name} has not clocked in - shift started at ${formatShiftMins(shift.s)} on ${dateLabel}`,
           );
-          await sb.from('notifications_sent').insert({
+          if (posted) await sb.from('notifications_sent').insert({
             user_id: user.id,
             notification_type: 'late_clock_in',
             shift_date: date,
@@ -158,10 +147,10 @@ Deno.serve(async (req: Request) => {
         const k = `${user.id}:forgot_clock_out`;
         if (!sentSet.has(k)) {
           const endDisplay = formatShiftMins(shift.e % (24 * 60));
-          await tg(
+          const posted = await sendTelegram(
             `${user.name} forgot to clock out - shift ended at ${endDisplay} on ${dateLabel}`,
           );
-          await sb.from('notifications_sent').insert({
+          if (posted) await sb.from('notifications_sent').insert({
             user_id: user.id,
             notification_type: 'forgot_clock_out',
             shift_date: date,

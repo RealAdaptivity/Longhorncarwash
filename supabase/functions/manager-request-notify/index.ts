@@ -17,7 +17,7 @@ function shortDate(dateStr: string) {
 }
 
 Deno.serve(async (req: Request) => {
-  if (!assertWebhookSecret(req)) {
+  if (!(await assertWebhookSecret(req))) {
     return new Response('Unauthorized', { status: 401 });
   }
   try {

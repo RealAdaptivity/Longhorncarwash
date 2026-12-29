@@ -36,14 +36,31 @@ const modalViewPhoto = document.getElementById('modal-view-photo');
 const fullSizePhoto = document.getElementById('full-size-photo');
 const btnClosePhoto = document.getElementById('btn-close-photo');
 
+const PHOTO_MAX_SIDE = 1280;
+
+// Phone photos are several MB. Shrink them before saving, so the logs stay quick
+// to open. `from-image` keeps photos taken sideways the right way up.
 async function getBase64(file) {
   if (!file) return null;
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.readAsDataURL(file);
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = (err) => reject(err);
-  });
+  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL('image/jpeg', 0.7);
+}
+
+/** Like getBase64, but tells them when the photo can't be used: undefined. */
+async function readPhoto(input) {
+  try {
+    return await getBase64(input.files[0]);
+  } catch (err) {
+    console.error('Could not read the photo:', err);
+    showToast("That photo can't be used. Pick a different one.", 'error');
+    return undefined;
+  }
 }
 
 async function submitSiteLog(type, data) {
@@ -503,7 +520,8 @@ export function init() {
         showToast('Please fill in both fields', 'error');
         return;
       }
-      const photo = await getBase64(maintPhotoInput.files[0]);
+      const photo = await readPhoto(maintPhotoInput);
+      if (photo === undefined) return;
       const saved = await submitSiteLog('Maintenance', {
         equipment_name: equipment,
         description: desc,
@@ -525,7 +543,8 @@ export function init() {
         showToast('Please fill in both fields', 'error');
         return;
       }
-      const photo = await getBase64(incidentPhotoInput.files[0]);
+      const photo = await readPhoto(incidentPhotoInput);
+      if (photo === undefined) return;
       const saved = await submitSiteLog('Incident', {
         customer_name: customer,
         description: desc,
