@@ -1342,6 +1342,41 @@ async function approveReset(kind, userId) {
   }
 }
 
+// The database refuses everyone else too, and anyone above your own role.
+const PIN_VIEW_ROLES = ['Admin', 'Manager', 'Site Manager', 'Assistant Site Manager'];
+
+function hideCurrentPin() {
+  const value = document.getElementById('edit-employee-current-pin');
+  if (value) value.textContent = '••••';
+  const button = document.getElementById('btn-show-employee-pin');
+  if (button) button.textContent = 'Show PIN';
+  document.getElementById('edit-employee-current-pin-note')?.classList.add('hidden');
+}
+
+async function toggleCurrentPin() {
+  const button = document.getElementById('btn-show-employee-pin');
+  const userId = state.selectedEmployeeForLogs;
+  if (!button || !userId) return;
+  const showing = button.textContent === 'Hide PIN';
+  hideCurrentPin();
+  if (showing) return;
+  button.disabled = true;
+  try {
+    const { pin } = await callServer('staff_view_pin', { p_user_id: userId });
+    if (state.selectedEmployeeForLogs !== userId) return; // someone else is open now
+    if (pin) {
+      document.getElementById('edit-employee-current-pin').textContent = pin;
+      button.textContent = 'Hide PIN';
+    } else {
+      document.getElementById('edit-employee-current-pin-note').classList.remove('hidden');
+    }
+  } catch (err) {
+    showToast(serverMessage(err, 'Could not load the PIN.'), 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
 // Give someone a new PIN from Edit Employee. The database signs them out
 // everywhere, keeps PINs unique, and refuses to change someone above your role.
 async function setEmployeePin() {
@@ -1368,6 +1403,7 @@ async function setEmployeePin() {
     if (error) throw error;
     if (!data?.length) throw new Error('No account was changed');
     input.value = '';
+    hideCurrentPin();
     const name = state.employeeMap[userId]?.name || 'this employee';
     showToast(`New PIN saved for ${name}.`);
     await renewOwnSignIn(userId, () => loginWithPin(pin), 'PIN');
@@ -2098,6 +2134,7 @@ export function init() {
   }
 
   document.getElementById('btn-set-employee-pin')?.addEventListener('click', setEmployeePin);
+  document.getElementById('btn-show-employee-pin')?.addEventListener('click', toggleCurrentPin);
 
   // Employee-details role change → reveal/hide the manager password field
   const editEmployeeRoleEl = document.getElementById('edit-employee-role');
@@ -2727,6 +2764,13 @@ export async function openManageLogs(userId, userName, options = {}) {
   document
     .getElementById('edit-employee-pin-wrap')
     ?.classList.toggle('hidden', !!(emp && emp.removed_at));
+  hideCurrentPin();
+  document
+    .getElementById('edit-employee-current-pin-wrap')
+    ?.classList.toggle(
+      'hidden',
+      !!(emp && emp.removed_at) || !PIN_VIEW_ROLES.includes(state.currentManagerRole),
+    );
 
   const firstEl = document.getElementById('edit-employee-first-name');
   const lastEl = document.getElementById('edit-employee-last-name');

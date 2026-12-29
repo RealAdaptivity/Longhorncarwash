@@ -8,6 +8,8 @@
 > the same night: `20261230_credentials_hashed_only.sql` and
 > `20261230_alert_secret.sql` (both applied, after the edge functions were
 > deployed).
+> Managers can view a current PIN (`20261231_view_pin.sql`): an encrypted copy in
+> `private.staff_pins`, opened only by `staff_view_pin`.
 
 
 ## Background — the current model
